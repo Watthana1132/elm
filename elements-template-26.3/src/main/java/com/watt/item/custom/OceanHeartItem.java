@@ -373,10 +373,7 @@ public class OceanHeartItem extends Item {
                 } else {
                     return castMistVeil(serverLevel, player, stack);
                 }
-            } else if (usedTicks >= 50) {
-                castTidalBlast(serverLevel, player, stack, multiplier);
-                return true;
-            }
+            } 
         }
 
         return false;
@@ -412,6 +409,7 @@ public class OceanHeartItem extends Item {
         for (LivingEntity target : targets) {
             target.addEffect(new MobEffectInstance(MobEffects.WITHER, effectTicks, 1));
             target.addEffect(new MobEffectInstance(MobEffects.SLOWNESS, effectTicks, 1));
+            target.addEffect(new MobEffectInstance(MobEffects.LEVITATION, 20, 0));
             target.clearFire();
         }
 
@@ -453,24 +451,43 @@ public class OceanHeartItem extends Item {
     }
 
     // ==================== สกิลชาร์จ: ระเบิดวารี — กดค้าง 2.5 วิ ระเบิดรอบตัว 8 บล็อก (CD 3 วิ) ====================
-    private void castTidalBlast(ServerLevel serverLevel, Player player, ItemStack stack, double multiplier) {
+   private void castTidalBlast(ServerLevel serverLevel, Player player, ItemStack stack, double multiplier) {
         double radius = 8.0 * multiplier;
         float damage = (float) (8.0 * multiplier);
         int effectTicks = (int) Math.round(60 * multiplier);
 
+        // เสียงคลื่นน้ำระเบิด + แรงกระแทก Conduit
         serverLevel.playSound(null, player.getX(), player.getY(), player.getZ(),
             SoundEvents.GENERIC_SPLASH, SoundSource.PLAYERS, 1.6f, 0.85f);
         serverLevel.playSound(null, player.getX(), player.getY(), player.getZ(),
+            SoundEvents.CONDUIT_ATTACK_TARGET, SoundSource.PLAYERS, 1.2f, 1.1f);
+        serverLevel.playSound(null, player.getX(), player.getY(), player.getZ(),
             SoundEvents.BUBBLE_COLUMN_UPWARDS_INSIDE, SoundSource.PLAYERS, 1.2f, 1.0f);
 
-        // วงแหวนระเบิดของละอองน้ำหลายชั้นรอบตัว
-        for (int i = 0; i < 40; i++) {
-            double angle = 2 * Math.PI * i / 40;
-            for (double r = 2.0; r <= radius; r += 2.0) {
-                double px = player.getX() + Math.cos(angle) * r;
-                double pz = player.getZ() + Math.sin(angle) * r;
-                serverLevel.sendParticles(ParticleTypes.SPLASH, px, player.getY() + 0.4, pz, 3, 0.3, 0.2, 0.3, 0.08);
-                serverLevel.sendParticles(ParticleTypes.BUBBLE_POP, px, player.getY() + 0.9, pz, 2, 0.3, 0.3, 0.3, 0.05);
+        // 1. แรงระเบิดจุดศูนย์กลาง + อักขระสมุทร + หมึกเรืองแสง
+        serverLevel.sendParticles(ParticleTypes.GUST_EMITTER_LARGE, player.getX(), player.getY() + 1.0, player.getZ(), 1, 0.0, 0.0, 0.0, 0.0);
+        serverLevel.sendParticles(ParticleTypes.NAUTILUS, player.getX(), player.getY() + 1.5, player.getZ(), 35, 1.5, 1.0, 1.5, 0.4);
+        serverLevel.sendParticles(ParticleTypes.GLOW_SQUID_INK, player.getX(), player.getY() + 0.8, player.getZ(), 25, 1.2, 0.6, 1.2, 0.25);
+
+        // 2. วงแหวนคลื่นน้ำ + ประกายเรืองแสงขยายออกรอบตัว
+        int points = 36;
+        for (int i = 0; i < points; i++) {
+            double angle = 2 * Math.PI * i / points;
+            double dirX = Math.cos(angle);
+            double dirZ = Math.sin(angle);
+
+            serverLevel.sendParticles(ParticleTypes.GLOW, player.getX() + dirX, player.getY() + 0.8, player.getZ() + dirZ,
+                0, dirX * 0.6, 0.15, dirZ * 0.6, 1.0);
+            serverLevel.sendParticles(ParticleTypes.BUBBLE_POP, player.getX() + dirX * 1.5, player.getY() + 0.6, player.getZ() + dirZ * 1.5,
+                0, dirX * 0.7, 0.2, dirZ * 0.7, 1.0);
+
+            for (double r = 3.0; r <= radius; r += 2.5) {
+                double px = player.getX() + dirX * r;
+                double pz = player.getZ() + dirZ * r;
+                serverLevel.sendParticles(ParticleTypes.SPLASH, px, player.getY() + 0.4, pz, 3, 0.3, 0.3, 0.3, 0.1);
+                if (i % 2 == 0) {
+                    serverLevel.sendParticles(ParticleTypes.GLOW, px, player.getY() + 0.9, pz, 1, 0.2, 0.3, 0.2, 0.05);
+                }
             }
         }
 
@@ -487,7 +504,6 @@ public class OceanHeartItem extends Item {
             target.addEffect(new MobEffectInstance(MobEffects.WITHER, effectTicks, 1));
             target.clearFire();
 
-            // กระเด็นถอยหลังออกจากจุดศูนย์กลาง
             Vec3 away = new Vec3(target.getX() - player.getX(), 0.0, target.getZ() - player.getZ());
             if (away.lengthSqr() < 1.0E-4) {
                 away = player.getLookAngle();
@@ -496,9 +512,8 @@ public class OceanHeartItem extends Item {
             target.setDeltaMovement(away.x * 1.15 * multiplier, 0.45 * multiplier, away.z * 1.15 * multiplier);
             target.syncVelocity = true;
 
-            // ตัดฟองอากาศ 3 วิ: ติดตามด้วย DROWNED_DEADLINE_TICK (ไม่ทำดาเมจเอง)
             DROWNED_TICK_COUNT.remove(target.getUUID());
-            DROWNED_DEADLINE_TICK.put(target.getUUID(), serverLevel.getGameTime() + effectTicks);
+            DROWNED_DEADLINE_TICK.put(target.getUUID(), (long) serverLevel.getServer().getTickCount() + effectTicks);
         }
 
         player.getCooldowns().addCooldown(stack, 60); // 3 วิ
