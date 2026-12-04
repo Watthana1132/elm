@@ -3,17 +3,21 @@ package com.watt.item.custom;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
 
+import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
 import net.minecraft.ChatFormatting;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
 import net.minecraft.core.particles.ParticleTypes;
 import net.minecraft.network.chat.Component;
+import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.sounds.SoundEvents;
 import net.minecraft.sounds.SoundSource;
@@ -53,8 +57,55 @@ public class OceanHeartItem extends Item {
     private static final Map<UUID, Long> HOLD_LOCK_CLIENT = new HashMap<>();
     private static final Map<UUID, Long> HOLD_LOCK_SERVER = new HashMap<>();
 
+    // ติดตามม็อบที่ถูกตัดฟองอากาศจากระเบิดวารี (นาน 3 วิ)
+    private static final Map<UUID, Long> DROWNED_DEADLINE_TICK = new ConcurrentHashMap<>();
+    private static final Map<UUID, Integer> DROWNED_TICK_COUNT = new ConcurrentHashMap<>();
+
     public OceanHeartItem(Properties properties) {
         super(properties);
+        ServerTickEvents.END_SERVER_TICK.register(OceanHeartItem::onServerTick);
+    }
+
+    // สถานะตัดอากาศ: ฟองอากาศหมดชั่วคราวนาน 3 วิ (ไม่ทำดาเมจเอง)
+    private static void onServerTick(MinecraftServer server) {
+        if (DROWNED_DEADLINE_TICK.isEmpty()) {
+            return;
+        }
+        long now = server.getTickCount();
+        Iterator<Map.Entry<UUID, Long>> it = DROWNED_DEADLINE_TICK.entrySet().iterator();
+        while (it.hasNext()) {
+            Map.Entry<UUID, Long> entry = it.next();
+            if (entry.getValue() <= now) {
+                it.remove();
+                DROWNED_TICK_COUNT.remove(entry.getKey());
+                continue;
+            }
+            Entity entity = null;
+            for (ServerLevel level : server.getAllLevels()) {
+                Entity found = level.getEntity(entry.getKey());
+                if (found != null) {
+                    entity = found;
+                    break;
+                }
+            }
+            if (!(entity instanceof LivingEntity living) || !living.isAlive()) {
+                it.remove();
+                DROWNED_TICK_COUNT.remove(entry.getKey());
+                continue;
+            }
+            ServerLevel level = (ServerLevel) living.level();
+            int count = DROWNED_TICK_COUNT.getOrDefault(entry.getKey(), 0) + 1;
+            DROWNED_TICK_COUNT.put(entry.getKey(), count);
+
+            if (count % 20 == 0) {
+                // ตัดฟองอากาศเป็นระยะตลอด 3 วิ โดยไม่ทำดาเมจจมน้ำเอง
+                living.setAirSupply(0);
+            }
+            if (count % 5 == 0) {
+                level.sendParticles(ParticleTypes.BUBBLE_POP, living.getX(), living.getY() + 0.4, living.getZ(), 4, 0.25, 0.35, 0.25, 0.05);
+                level.sendParticles(ParticleTypes.BUBBLE, living.getX(), living.getY() + 0.1, living.getZ(), 3, 0.25, 0.2, 0.25, 0.02);
+            }
+        }
     }
 
     // ==========================================
@@ -67,9 +118,9 @@ public class OceanHeartItem extends Item {
         textConsumer.accept(Component.literal("• Passive ในน้ำ/ฝน: Regen I, Dolphin II, Water Breathing, Strength II").withStyle(ChatFormatting.GRAY));
         textConsumer.accept(Component.literal("• Passive บนบก: Frost Walker I (พลังสกิลลดลง 15% เมื่อตัวแห้ง)").withStyle(ChatFormatting.GRAY));
         textConsumer.accept(Component.literal(""));
-        textConsumer.accept(Component.literal("• คลิกขวา (ยืนปกติ): ระเบิดวารีรอบตัว 10 บล็อก ดาเมจ 3.5D + ดีดลอยทุกตัว (CD 1.5 วิ)").withStyle(ChatFormatting.AQUA));
+        textConsumer.accept(Component.literal("• คลิกขวา (ยืนปกติ): หมอกวารีหักเหแสง — ล่องหน + Speed II นาน 3 วิ (CD 3 วิ)").withStyle(ChatFormatting.AQUA));
         textConsumer.accept(Component.literal("• ในน้ำ/ฝน + วิ่ง/ว่ายน้ำ + คลิกขวา: Riptide Dash ดาเมจ 5.0D (CD 2 วิ)").withStyle(ChatFormatting.AQUA));
-        textConsumer.accept(Component.literal("• คลิกขวาค้าง (1.5-6 วิ) + Aim: คลื่นโซนิกวารี 5-20 บล็อก ดาเมจ 5-16D").withStyle(ChatFormatting.BLUE));
+        textConsumer.accept(Component.literal("• กดค้าง 2.5 วิ: ระเบิดวารีรอบตัว 8 บล็อก ดาเมจ 8.0D + กระเด็น + Slow II/Wither II/ตัดอากาศ 3 วิ (CD 3 วิ)").withStyle(ChatFormatting.BLUE));
         textConsumer.accept(Component.literal("• ย่อ + ก้มหน้า + คลิกขวา: ธาราชำระล้าง ล้างดีบัฟทุกชนิด + ดับไฟ (CD 5 วิ)").withStyle(ChatFormatting.GREEN));
         textConsumer.accept(Component.literal("• ย่อ + คลิกขวาค้าง (3 วิ): พิษวารีรอบตัว 7 บล็อก Wither II & Slow II (CD 4 วิ)").withStyle(ChatFormatting.DARK_PURPLE));
     }
@@ -175,6 +226,12 @@ public class OceanHeartItem extends Item {
             applyFrostWalker(level, player);
         }
 
+        // หมอกละอองน้ำลอยรอบตัวขณะล่องหน (พร่าฟ้าหักเหแสง)
+        if (isHolding && player.hasEffect(MobEffects.INVISIBILITY) && level.getGameTime() % 5 == 0) {
+            level.sendParticles(ParticleTypes.CLOUD, player.getX(), player.getY() + 0.6, player.getZ(), 2, 0.4, 0.3, 0.4, 0.02);
+            level.sendParticles(ParticleTypes.SPLASH, player.getX(), player.getY() + 0.3, player.getZ(), 1, 0.3, 0.15, 0.3, 0.02);
+        }
+
         if (level.getGameTime() % 5 != 0) {
             return;
         }
@@ -272,30 +329,23 @@ public class OceanHeartItem extends Item {
                 player.stopUsingItem();
             }
         } else {
-            // สกิล 3: คลิกขวาค้าง (Min 1.5 วิ / 30 ticks - Max 6 วิ / 120 ticks) -> คลื่นโซนิกวารี
-            if (usedTicks >= 5 && usedTicks < 120) {
-                float ratio = usedTicks / 120.0F;
-                int barColor = usedTicks < 30
-                    ? lerpColor(COLOR_SONIC_EMPTY, COLOR_SONIC_READY, usedTicks / 30.0F)
-                    : lerpColor(COLOR_SONIC_READY, COLOR_SONIC_FULL, (usedTicks - 30.0F) / 90.0F);
-                setLiveCharge(stack, ratio, barColor);
+            // สกิลชาร์จ: คลิกขวาค้าง 2.5 วิ (50 ticks) -> ระเบิดวารีรอบตัว 8 บล็อก
+            if (usedTicks >= 5 && usedTicks < 50) {
+                float ratio = usedTicks / 50.0F;
+                setLiveCharge(stack, ratio, lerpColor(COLOR_SONIC_EMPTY, COLOR_SONIC_FULL, ratio));
             }
 
-            if (level instanceof ServerLevel serverLevel && usedTicks >= 10 && usedTicks < 120) {
-                if (usedTicks == 30) {
-                    serverLevel.playSound(null, player.getX(), player.getY(), player.getZ(),
-                        SoundEvents.RESPAWN_ANCHOR_CHARGE, SoundSource.PLAYERS, 0.6f, 1.3f);
-                }
+            if (level instanceof ServerLevel serverLevel && usedTicks >= 10 && usedTicks < 50) {
                 if (usedTicks % 10 == 0) {
-                    serverLevel.sendParticles(ParticleTypes.BUBBLE_POP, player.getX(), player.getY() + 1.0, player.getZ(), 6, 0.4, 0.4, 0.4, 0.05);
+                    serverLevel.sendParticles(ParticleTypes.BUBBLE_POP, player.getX(), player.getY() + 1.0, player.getZ(), 6, 0.5, 0.5, 0.5, 0.05);
                     serverLevel.playSound(null, player.getX(), player.getY(), player.getZ(),
-                        SoundEvents.WARDEN_SONIC_CHARGE, SoundSource.PLAYERS, 0.15f, 1.0f + (usedTicks / 120.0f) * 0.5f);
+                        SoundEvents.BUBBLE_COLUMN_UPWARDS_INSIDE, SoundSource.PLAYERS, 0.2f, 0.8f + (usedTicks / 50.0f) * 0.6f);
                 }
             }
 
-            if (usedTicks >= 120) {
+            if (usedTicks >= 50) {
                 if (level instanceof ServerLevel serverLevel) {
-                    castSonicWaterWave(serverLevel, player, stack, multiplier, 120);
+                    castTidalBlast(serverLevel, player, stack, multiplier);
                 }
                 clearLiveCharge(stack);
                 lockMap.put(player.getUUID(), level.getGameTime());
@@ -321,10 +371,10 @@ public class OceanHeartItem extends Item {
                 if (player.isInWaterOrRain() && (player.isSwimming() || player.isSprinting())) {
                     return castRiptideDash(serverLevel, player, stack, multiplier);
                 } else {
-                    return castGeyserBurst(serverLevel, player, stack, multiplier);
+                    return castMistVeil(serverLevel, player, stack);
                 }
-            } else if (usedTicks >= 30) {
-                castSonicWaterWave(serverLevel, player, stack, multiplier, usedTicks);
+            } else if (usedTicks >= 50) {
+                castTidalBlast(serverLevel, player, stack, multiplier);
                 return true;
             }
         }
@@ -402,38 +452,56 @@ public class OceanHeartItem extends Item {
         return true;
     }
 
-    // ==================== สกิล 3: คลิกขวาค้าง (1.5-6 วิ) + Aim -> คลื่นโซนิกวารี ====================
-    private void castSonicWaterWave(ServerLevel serverLevel, Player player, ItemStack stack, double multiplier, int usedTicks) {
-        double progress = Math.clamp((usedTicks - 30.0) / 90.0, 0.0, 1.0);
-
-        double range = (5.0 + progress * 15.0) * multiplier;
-        float damage = (float) ((5.0 + progress * 11.0) * multiplier);
-        int cooldown = (int) Math.round(32 + progress * 98); // 1.6 วิ (32) - 6.5 วิ (130)
+    // ==================== สกิลชาร์จ: ระเบิดวารี — กดค้าง 2.5 วิ ระเบิดรอบตัว 8 บล็อก (CD 3 วิ) ====================
+    private void castTidalBlast(ServerLevel serverLevel, Player player, ItemStack stack, double multiplier) {
+        double radius = 8.0 * multiplier;
+        float damage = (float) (8.0 * multiplier);
+        int effectTicks = (int) Math.round(60 * multiplier);
 
         serverLevel.playSound(null, player.getX(), player.getY(), player.getZ(),
-            SoundEvents.WARDEN_SONIC_BOOM, SoundSource.PLAYERS, (float) (1.2 + progress * 1.3), 1.1f);
+            SoundEvents.GENERIC_SPLASH, SoundSource.PLAYERS, 1.6f, 0.85f);
+        serverLevel.playSound(null, player.getX(), player.getY(), player.getZ(),
+            SoundEvents.BUBBLE_COLUMN_UPWARDS_INSIDE, SoundSource.PLAYERS, 1.2f, 1.0f);
 
-        Vec3 startPos = player.getEyePosition();
-        Vec3 lookVec = player.getLookAngle().normalize();
-        Set<LivingEntity> hitTargets = new HashSet<>();
-
-        for (double d = 1.0; d <= range; d += 1.0) {
-            Vec3 pos = startPos.add(lookVec.scale(d));
-            serverLevel.sendParticles(ParticleTypes.SONIC_BOOM, pos.x, pos.y, pos.z, 1, 0.1, 0.1, 0.1, 0.0);
-            serverLevel.sendParticles(ParticleTypes.BUBBLE_POP, pos.x, pos.y, pos.z, 6, 0.35, 0.35, 0.35, 0.05);
-            serverLevel.sendParticles(ParticleTypes.SPLASH, pos.x, pos.y, pos.z, 6, 0.35, 0.35, 0.35, 0.05);
-
-            AABB hitBox = new AABB(pos.x - 1.1, pos.y - 1.1, pos.z - 1.1, pos.x + 1.1, pos.y + 1.1, pos.z + 1.1);
-            for (LivingEntity target : serverLevel.getEntitiesOfClass(LivingEntity.class, hitBox, e -> e != player && e.isAlive())) {
-                if (hitTargets.add(target)) {
-                    target.hurtServer(serverLevel, serverLevel.damageSources().sonicBoom(player), damage);
-                    target.knockback(0.8 + progress * 0.8, -lookVec.x, -lookVec.z, serverLevel.damageSources().sonicBoom(player), damage);
-                    target.clearFire();
-                }
+        // วงแหวนระเบิดของละอองน้ำหลายชั้นรอบตัว
+        for (int i = 0; i < 40; i++) {
+            double angle = 2 * Math.PI * i / 40;
+            for (double r = 2.0; r <= radius; r += 2.0) {
+                double px = player.getX() + Math.cos(angle) * r;
+                double pz = player.getZ() + Math.sin(angle) * r;
+                serverLevel.sendParticles(ParticleTypes.SPLASH, px, player.getY() + 0.4, pz, 3, 0.3, 0.2, 0.3, 0.08);
+                serverLevel.sendParticles(ParticleTypes.BUBBLE_POP, px, player.getY() + 0.9, pz, 2, 0.3, 0.3, 0.3, 0.05);
             }
         }
 
-        player.getCooldowns().addCooldown(stack, cooldown);
+        AABB area = player.getBoundingBox().inflate(radius);
+        List<LivingEntity> targets = serverLevel.getEntitiesOfClass(
+            LivingEntity.class,
+            area,
+            target -> target != player && target.isAlive() && target.distanceTo(player) <= radius
+        );
+
+        for (LivingEntity target : targets) {
+            target.hurtServer(serverLevel, serverLevel.damageSources().playerAttack(player), damage);
+            target.addEffect(new MobEffectInstance(MobEffects.SLOWNESS, effectTicks, 1));
+            target.addEffect(new MobEffectInstance(MobEffects.WITHER, effectTicks, 1));
+            target.clearFire();
+
+            // กระเด็นถอยหลังออกจากจุดศูนย์กลาง
+            Vec3 away = new Vec3(target.getX() - player.getX(), 0.0, target.getZ() - player.getZ());
+            if (away.lengthSqr() < 1.0E-4) {
+                away = player.getLookAngle();
+            }
+            away = away.normalize();
+            target.setDeltaMovement(away.x * 1.15 * multiplier, 0.45 * multiplier, away.z * 1.15 * multiplier);
+            target.syncVelocity = true;
+
+            // ตัดฟองอากาศ 3 วิ: ติดตามด้วย DROWNED_DEADLINE_TICK (ไม่ทำดาเมจเอง)
+            DROWNED_TICK_COUNT.remove(target.getUUID());
+            DROWNED_DEADLINE_TICK.put(target.getUUID(), serverLevel.getGameTime() + effectTicks);
+        }
+
+        player.getCooldowns().addCooldown(stack, 60); // 3 วิ
     }
 
     // ==================== สกิล 4: ย่อ + ก้มหน้า + คลิกขวา -> ธาราชำระล้าง (ล้างดีบัฟ + ดับไฟ) ====================
@@ -465,56 +533,28 @@ public class OceanHeartItem extends Item {
         player.getCooldowns().addCooldown(stack, 100);
     }
 
-    // ==================== สกิล 5: คลิกขวาปล่อยไว -> น้ำพุวารีรอบตัว 10 บล็อก (ดีดลอยทุกตัว!) ====================
-    private boolean castGeyserBurst(ServerLevel serverLevel, Player player, ItemStack stack, double multiplier) {
-        double radius = 10.0 * multiplier;
-        AABB area = player.getBoundingBox().inflate(radius);
-        List<LivingEntity> targets = serverLevel.getEntitiesOfClass(
-            LivingEntity.class,
-            area,
-            target -> target != player && target.isAlive() && target.distanceTo(player) <= radius
-        );
+    // ==================== สกิลใหม่: หมอกวารีหักเหแสง — ล่องหน + Speed II 3 วิ (CD 3 วิ) ====================
+    // ควบคุมละอองน้ำในอากาศให้หักเหแสงจนร่างกายพร่าลางเป็นล่องหน
+    private boolean castMistVeil(ServerLevel serverLevel, Player player, ItemStack stack) {
+        player.addEffect(new MobEffectInstance(MobEffects.INVISIBILITY, 60, 0, true, false, true));
+        player.addEffect(new MobEffectInstance(MobEffects.SPEED, 60, 1, true, false, true));
 
-        if (targets.isEmpty()) {
-            return false;
-        }
+        serverLevel.playSound(null, player.getX(), player.getY(), player.getZ(),
+            SoundEvents.GENERIC_SPLASH, SoundSource.PLAYERS, 0.8f, 1.4f);
+        serverLevel.playSound(null, player.getX(), player.getY(), player.getZ(),
+            SoundEvents.BUBBLE_COLUMN_UPWARDS_AMBIENT, SoundSource.PLAYERS, 0.6f, 1.2f);
 
-        int points = 32;
+        int points = 24;
         for (int i = 0; i < points; i++) {
             double angle = 2 * Math.PI * i / points;
-            double px = player.getX() + Math.cos(angle) * radius;
-            double py = player.getY() + 0.3;
-            double pz = player.getZ() + Math.sin(angle) * radius;
-            serverLevel.sendParticles(ParticleTypes.SPLASH, px, py, pz, 5, 0.2, 0.2, 0.2, 0.08);
-            serverLevel.sendParticles(ParticleTypes.BUBBLE_POP, px, py, pz, 3, 0.2, 0.2, 0.2, 0.05);
+            double px = player.getX() + Math.cos(angle) * 1.2;
+            double pz = player.getZ() + Math.sin(angle) * 1.2;
+            serverLevel.sendParticles(ParticleTypes.SPLASH, px, player.getY() + 0.5, pz, 3, 0.2, 0.25, 0.2, 0.05);
+            serverLevel.sendParticles(ParticleTypes.CLOUD, px, player.getY() + 0.8, pz, 2, 0.15, 0.15, 0.15, 0.02);
+            serverLevel.sendParticles(ParticleTypes.BUBBLE_POP, px, player.getY() + 1.1, pz, 2, 0.2, 0.2, 0.2, 0.05);
         }
 
-        serverLevel.playSound(null, player.getX(), player.getY(), player.getZ(),
-            SoundEvents.BUBBLE_COLUMN_UPWARDS_INSIDE, SoundSource.PLAYERS, 1.3f, 1.1f);
-        serverLevel.playSound(null, player.getX(), player.getY(), player.getZ(),
-            SoundEvents.GENERIC_SPLASH, SoundSource.PLAYERS, 1.2f, 1.2f);
-
-        float damage = (float) (3.5 * multiplier);
-
-        for (LivingEntity target : targets) {
-            target.hurtServer(serverLevel, serverLevel.damageSources().drown(), damage);
-
-            Vec3 currentVel = target.getDeltaMovement();
-            target.setDeltaMovement(currentVel.x * 0.4, 1.33 * multiplier, currentVel.z * 0.4);
-            target.syncVelocity = true;
-            target.clearFire();
-
-            double tx = target.getX();
-            double ty = target.getY();
-            double tz = target.getZ();
-            for (double y = 0.0; y <= 9.0 * multiplier; y += 0.5) {
-                serverLevel.sendParticles(ParticleTypes.SPLASH, tx, ty + y, tz, 6, 0.25, 0.1, 0.25, 0.1);
-                serverLevel.sendParticles(ParticleTypes.BUBBLE_POP, tx, ty + y, tz, 4, 0.25, 0.1, 0.25, 0.05);
-                serverLevel.sendParticles(ParticleTypes.CLOUD, tx, ty + y, tz, 1, 0.15, 0.1, 0.15, 0.02);
-            }
-        }
-
-        player.getCooldowns().addCooldown(stack, 30);
+        player.getCooldowns().addCooldown(stack, 60);
         return true;
     }
 }
