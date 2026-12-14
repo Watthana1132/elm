@@ -15,14 +15,13 @@
 	"icon": "assets/elements/icon.png",
 	"environment": "*",
 	"entrypoints": {
-		"entrypoints": {
-  "main": [
-    "com.watt.Elements"
-  ],
-  "client": [
-    "com.watt.ElementsClient"
-  ]
-},
+		"main": [
+			"com.watt.Elements"
+		],
+		"client": [
+			"com.watt.ElementsClient"
+		]
+	},
 	"mixins": [
 		"elements.mixins.json",
 		{
@@ -36,4 +35,4 @@
 		"java": ">=25",
 		"fabric-api": "*"
 	}
-}}
+}
