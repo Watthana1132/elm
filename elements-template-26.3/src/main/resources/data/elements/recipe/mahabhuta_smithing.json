@@ -1,0 +1,9 @@
+{
+  "type": "minecraft:smithing_transform",
+  "template": "minecraft:stick",
+  "base": "minecraft:nether_star",
+  "addition": "minecraft:beacon",
+  "result": {
+    "id": "elements:mahabhuta"
+  }
+}

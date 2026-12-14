@@ -1,0 +1,9 @@
+{
+  "type": "minecraft:smithing_transform",
+  "template": "minecraft:stick",
+  "base": "minecraft:nether_star",
+  "addition": "minecraft:wind_charge",
+  "result": {
+    "id": "elements:the_breath"
+  }
+}

@@ -1,5 +1,6 @@
 package com.watt.item.custom;
 
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -9,10 +10,14 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.function.Consumer;
 
+import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
 import net.minecraft.ChatFormatting;
 import net.minecraft.core.particles.ParticleTypes;
 import net.minecraft.network.chat.Component;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.sounds.SoundEvents;
 import net.minecraft.sounds.SoundSource;
 import net.minecraft.world.InteractionHand;
@@ -38,9 +43,10 @@ import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
 
 public class TheBreathItem extends Item {
-    // สีหลอดชาร์จ (ธีมธาตุลม: ฟ้าอ่อน -> ขาวสว่าง / ม่านลมสีฟ้าเรืองแสง)
+    // สีหลอดชาร์จ (ธีมธาตุลม: ฟ้าอ่อน -> ขาวสว่าง (คมมีดวายุ) -> ฟ้าม่วงสว่าง (พายุหมุนพระพาย))
     private static final int COLOR_WIND_START = 0x55CCFF;
     private static final int COLOR_WIND_FULL = 0xFFFFFF;
+    private static final int COLOR_TORNADO_FULL = 0xAA88FF;
     private static final int COLOR_DEFLECT_FULL = 0x80FFFF;
     private static final int COLOR_DEFLECT_LOW = 0x3377AA;
 
@@ -51,8 +57,230 @@ public class TheBreathItem extends Item {
     private static final Map<UUID, Long> HOLD_LOCK_CLIENT = new HashMap<>();
     private static final Map<UUID, Long> HOLD_LOCK_SERVER = new HashMap<>();
 
+    // นับคอมโบฟัน 3 ฮิต (ฮิตที่ 3: กระโชกงัดเวหา งัดศัตรูลอยขึ้นฟ้า +3.0D เปิดจังหวะ Air Crit!)
+    private static final Map<UUID, Integer> HIT_COMBO_COUNT = new HashMap<>();
+
+    // นับจำนวนกระสุนที่ปัดได้ระหว่างตั้งม่านลม เพื่อเพิ่มความแรงตอนระเบิดสวนกลับ (Counter Burst)
+    private static final Map<UUID, Integer> DEFLECT_COUNT = new HashMap<>();
+
+    // สถานะกำลังดิ่งทุ่มกระแทกพื้น (Sonic Gale Drop -> ระเบิดคมมีดวายุ 8 ทิศ 360° ตอนลงพื้น)
+    private record WindDropState(double startY, double multiplier, long expireTick) {}
+    private static final Map<UUID, WindDropState> ACTIVE_WIND_DROPS = new HashMap<>();
+
+    // พายุหมุนพระพาย (Tempest Tornado) เคลื่อนที่ไปข้างหน้า 12 บล็อก ดูดศัตรูลอยหมุนแล้วระเบิดปิดฉาก
+    private static class ActiveTornado {
+        final UUID ownerId;
+        final ResourceKey<Level> dimension;
+        Vec3 pos;
+        final Vec3 stepVel;
+        final double multiplier;
+        final long startTick;
+        final long endTick;
+
+        ActiveTornado(UUID ownerId, ResourceKey<Level> dimension, Vec3 startPos, Vec3 stepVel,
+                      double multiplier, long startTick, long endTick) {
+            this.ownerId = ownerId;
+            this.dimension = dimension;
+            this.pos = startPos;
+            this.stepVel = stepVel;
+            this.multiplier = multiplier;
+            this.startTick = startTick;
+            this.endTick = endTick;
+        }
+    }
+    private static final List<ActiveTornado> ACTIVE_TORNADOES = new ArrayList<>();
+
     public TheBreathItem(Properties properties) {
         super(properties);
+        ServerTickEvents.END_SERVER_TICK.register(TheBreathItem::onServerTick);
+    }
+
+    // ลบ Resistance III ทันทีเมื่อหยุดชาร์จ/ปล่อยสกิล
+    private static void clearChargeResistance(Player player) {
+        MobEffectInstance res = player.getEffect(MobEffects.RESISTANCE);
+        if (res != null && res.getAmplifier() >= 2) {
+            player.removeEffect(MobEffects.RESISTANCE);
+        }
+    }
+
+    // เช็กความสูงจากพื้นใต้เท้า (คืนค่า true เมื่ออยู่กลางอากาศสูง >= minHeight บล็อก)
+    private boolean isHighAboveGround(Level level, Player player, double minHeight) {
+        if (player.onGround()) {
+            return false;
+        }
+        Vec3 start = player.position();
+        Vec3 end = start.add(0.0, -minHeight, 0.0);
+        BlockHitResult hit = level.clip(new ClipContext(
+            start, end,
+            ClipContext.Block.COLLIDER,
+            ClipContext.Fluid.NONE,
+            player
+        ));
+        if (hit.getType() == HitResult.Type.MISS) {
+            return true;
+        }
+        return (start.y - hit.getLocation().y) >= minHeight;
+    }
+
+    private static void onServerTick(MinecraftServer server) {
+        if (ACTIVE_TORNADOES.isEmpty()) {
+            return;
+        }
+
+        long now = server.getTickCount();
+        var it = ACTIVE_TORNADOES.iterator();
+        while (it.hasNext()) {
+            ActiveTornado tornado = it.next();
+            ServerLevel level = server.getLevel(tornado.dimension);
+            if (level == null) {
+                it.remove();
+                continue;
+            }
+
+            ServerPlayer owner = server.getPlayerList().getPlayer(tornado.ownerId);
+            long elapsed = now - tornado.startTick;
+
+            if (now < tornado.endTick) {
+                // เคลื่อนที่ไปข้างหน้าทีละนิด (50 ticks * 0.24 = ~12 บล็อก)
+                tornado.pos = tornado.pos.add(tornado.stepVel);
+
+                // วาดเสาพายุหมุนสูง 10 บล็อก บานออกด้านบนเป็นกรวย
+                double spin = elapsed * 0.55;
+                for (int h = 0; h <= 9; h++) {
+                    double heightRatio = h / 9.0;
+                    double funnelRadius = 0.7 + heightRatio * 2.8;
+                    int ringPoints = 3;
+                    for (int p = 0; p < ringPoints; p++) {
+                        double angle = spin + h * 0.65 + (2.0 * Math.PI * p / ringPoints);
+                        double px = tornado.pos.x + Math.cos(angle) * funnelRadius;
+                        double py = tornado.pos.y + h * 1.05;
+                        double pz = tornado.pos.z + Math.sin(angle) * funnelRadius;
+                        level.sendParticles(ParticleTypes.CLOUD, px, py, pz, 1, 0.08, 0.08, 0.08, 0.02);
+                        if (h % 2 == 0 && p == 0) {
+                            level.sendParticles(ParticleTypes.GUST, px, py, pz, 1, 0.12, 0.1, 0.12, 0.02);
+                        }
+                    }
+                }
+                if (elapsed % 3 == 0) {
+                    level.sendParticles(ParticleTypes.SWEEP_ATTACK,
+                        tornado.pos.x, tornado.pos.y + 1.5 + (elapsed % 6), tornado.pos.z,
+                        2, 1.2, 0.8, 1.2, 0.0);
+                }
+
+                if (elapsed % 8 == 0) {
+                    level.playSound(null, tornado.pos.x, tornado.pos.y + 2.0, tornado.pos.z,
+                        SoundEvents.BREEZE_WHIRL, SoundSource.PLAYERS, 1.2f, 0.9f);
+                }
+
+                // ดูดศัตรูในรัศมี 4.5 บล็อกให้ลอยหมุนขึ้นฟ้า
+                double pullRadius = 4.5 * tornado.multiplier;
+                AABB area = new AABB(
+                    tornado.pos.x - pullRadius, tornado.pos.y - 1.0, tornado.pos.z - pullRadius,
+                    tornado.pos.x + pullRadius, tornado.pos.y + 11.0, tornado.pos.z + pullRadius
+                );
+                List<LivingEntity> targets = level.getEntitiesOfClass(
+                    LivingEntity.class, area,
+                    e -> e != owner && e.isAlive() && !e.isSpectator()
+                );
+
+                for (LivingEntity target : targets) {
+                    Vec3 toCenter = new Vec3(tornado.pos.x - target.getX(), 0.0, tornado.pos.z - target.getZ());
+                    Vec3 pullDir = toCenter.lengthSqr() > 0.04 ? toCenter.normalize() : Vec3.ZERO;
+                    Vec3 tangent = new Vec3(-pullDir.z, 0.0, pullDir.x);
+
+                    Vec3 swirl = pullDir.scale(0.35).add(tangent.scale(0.45));
+                    double liftY = target.getY() < tornado.pos.y + 6.5 ? 0.52 : 0.15;
+                    target.setDeltaMovement(swirl.x, liftY, swirl.z);
+                    target.syncVelocity = true;
+
+                    if (elapsed % 10 == 0) {
+                        var dmgSource = owner != null
+                            ? level.damageSources().playerAttack(owner)
+                            : level.damageSources().magic();
+                        target.hurtServer(level, dmgSource, (float) (1.5 * tornado.multiplier));
+                    }
+                }
+            } else {
+                // ปิดฉากพายุหมุน: ระเบิด Sonic Boom เหวี่ยงศัตรูลงกระแทกพื้น (ติด Air Crit +50% ถ้าลอยอยู่!)
+                level.playSound(null, tornado.pos.x, tornado.pos.y + 2.0, tornado.pos.z,
+                    SoundEvents.WARDEN_SONIC_BOOM, SoundSource.PLAYERS, 1.3f, 1.15f);
+                level.playSound(null, tornado.pos.x, tornado.pos.y + 2.0, tornado.pos.z,
+                    SoundEvents.BREEZE_WIND_CHARGE_BURST.value(), SoundSource.PLAYERS, 1.4f, 0.85f);
+
+                level.sendParticles(ParticleTypes.GUST_EMITTER_LARGE,
+                    tornado.pos.x, tornado.pos.y + 2.5, tornado.pos.z, 3, 1.5, 1.5, 1.5, 0.0);
+                level.sendParticles(ParticleTypes.SONIC_BOOM,
+                    tornado.pos.x, tornado.pos.y + 3.0, tornado.pos.z, 5, 1.8, 1.8, 1.8, 0.0);
+
+                double blastRadius = 5.5 * tornado.multiplier;
+                AABB blastArea = new AABB(
+                    tornado.pos.x - blastRadius, tornado.pos.y - 1.0, tornado.pos.z - blastRadius,
+                    tornado.pos.x + blastRadius, tornado.pos.y + 12.0, tornado.pos.z + blastRadius
+                );
+                List<LivingEntity> victims = level.getEntitiesOfClass(
+                    LivingEntity.class, blastArea,
+                    e -> e != owner && e.isAlive() && !e.isSpectator()
+                );
+
+                for (LivingEntity target : victims) {
+                    boolean airCrit = !target.onGround();
+                    float finalDamage = (float) (6.0 * tornado.multiplier * (airCrit ? 1.5 : 1.0));
+                    var dmgSource = owner != null
+                        ? level.damageSources().playerAttack(owner)
+                        : level.damageSources().magic();
+                    target.hurtServer(level, dmgSource, finalDamage);
+
+                    // เหวี่ยงลงพื้นแรงๆ
+                    Vec3 away = new Vec3(target.getX() - tornado.pos.x, 0.0, target.getZ() - tornado.pos.z);
+                    Vec3 dir = away.lengthSqr() > 0.01 ? away.normalize() : new Vec3(0, 0, 1);
+                    target.setDeltaMovement(dir.x * 1.1, -0.85, dir.z * 1.1);
+                    target.syncVelocity = true;
+
+                    if (airCrit) {
+                        level.sendParticles(ParticleTypes.CRIT,
+                            target.getX(), target.getY() + 1.0, target.getZ(), 18, 0.4, 0.5, 0.4, 0.2);
+                        level.playSound(null, target.getX(), target.getY(), target.getZ(),
+                            SoundEvents.MACE_SMASH_AIR, SoundSource.PLAYERS, 1.0f, 1.2f);
+                    }
+                }
+                it.remove();
+            }
+        }
+    }
+
+    // ==========================================
+    // Passive โจมตีปกติ: คอมโบ 3 ฮิต — กระโชกงัดเวหา (ฮิตที่ 3 งัดศัตรูลอยฟ้า +3.0D)
+    // ==========================================
+    @Override
+    public void hurtEnemy(ItemStack stack, LivingEntity target, LivingEntity attacker) {
+        super.hurtEnemy(stack, target, attacker);
+
+        if (!(attacker instanceof Player player) || !(attacker.level() instanceof ServerLevel serverLevel)) {
+            return;
+        }
+
+        int hitCount = HIT_COMBO_COUNT.getOrDefault(player.getUUID(), 0) + 1;
+        if (hitCount >= 3) {
+            HIT_COMBO_COUNT.put(player.getUUID(), 0);
+            double multiplier = !player.onGround() ? 1.15 : 1.0;
+            float bonusDamage = (float) (3.0 * multiplier);
+
+            target.hurtServer(serverLevel, serverLevel.damageSources().playerAttack(player), bonusDamage);
+            Vec3 currentVel = target.getDeltaMovement();
+            target.setDeltaMovement(currentVel.x * 0.4, 0.85 * multiplier, currentVel.z * 0.4);
+            target.syncVelocity = true;
+
+            serverLevel.sendParticles(ParticleTypes.GUST_EMITTER_SMALL, target.getX(), target.getY() + 0.5, target.getZ(), 2, 0.3, 0.2, 0.3, 0.0);
+            serverLevel.sendParticles(ParticleTypes.CLOUD, target.getX(), target.getY() + 0.7, target.getZ(), 14, 0.45, 0.4, 0.45, 0.08);
+            serverLevel.sendParticles(ParticleTypes.SWEEP_ATTACK, target.getX(), target.getY() + 1.0, target.getZ(), 2, 0.25, 0.25, 0.25, 0.0);
+            serverLevel.playSound(null, target.getX(), target.getY(), target.getZ(),
+                SoundEvents.BREEZE_WIND_CHARGE_BURST.value(), SoundSource.PLAYERS, 1.0f, 1.35f);
+        } else {
+            HIT_COMBO_COUNT.put(player.getUUID(), hitCount);
+            serverLevel.sendParticles(ParticleTypes.CLOUD, target.getX(), target.getY() + 0.9, target.getZ(), 5, 0.25, 0.25, 0.25, 0.03);
+            serverLevel.playSound(null, target.getX(), target.getY(), target.getZ(),
+                SoundEvents.BREEZE_INHALE, SoundSource.PLAYERS, 0.45f, 1.1f + hitCount * 0.2f);
+        }
     }
 
     // ==========================================
@@ -62,14 +290,19 @@ public class TheBreathItem extends Item {
     @Override
     public void appendHoverText(ItemStack stack, TooltipContext context, TooltipDisplay displayComponent, Consumer<Component> textConsumer, TooltipFlag flag) {
         textConsumer.accept(Component.literal("✦ ธาตุลม (Wind Element)").withStyle(ChatFormatting.AQUA, ChatFormatting.BOLD));
-        textConsumer.accept(Component.literal("• Passive บนพื้น: Regen I, Speed I, Jump Boost II").withStyle(ChatFormatting.GRAY));
-        textConsumer.accept(Component.literal("• Passive กลางอากาศ: Slow Falling I, Strength II (+พลังสกิล 15%)").withStyle(ChatFormatting.GRAY));
+        textConsumer.accept(Component.literal("• Passive บนพื้น: Regen I, Speed I, Jump Boost II (ขณะชาร์จได้ Resistance III)").withStyle(ChatFormatting.GRAY));
+        textConsumer.accept(Component.literal("• Passive กลางอากาศ: Strength II + ไม่เจ็บตกที่สูง (+พลังสกิล 15%)").withStyle(ChatFormatting.GRAY));
+        textConsumer.accept(Component.literal("• คอมโบ 3 ฮิต (กระโชกงัดเวหา): ฟันฮิตที่ 3 งัดศัตรูลอยฟ้า +3.0D เปิดจังหวะ Air Crit (+50%)").withStyle(ChatFormatting.YELLOW));
         textConsumer.accept(Component.literal(""));
-        textConsumer.accept(Component.literal("• คลิกขวา (บนพื้น): ยิง Wind Charge (CD 1 วิ)").withStyle(ChatFormatting.WHITE));
-        textConsumer.accept(Component.literal("• คลิกขวา (กลางอากาศ): Riptide Dash + Gust ดาเมจ 4.0D").withStyle(ChatFormatting.AQUA));
-        textConsumer.accept(Component.literal("• คลิกขวาค้าง (สูงสุด 3 วิ): ม่านลมสะท้อน ปัด/สะท้อนกระสุนทุกชนิด").withStyle(ChatFormatting.YELLOW));
-        textConsumer.accept(Component.literal("• ย่อ + ก้มหน้า + คลิกขวา: ผลักศัตรู 4 บล็อก + พิษวาโย Wither II (CD 3 วิ)").withStyle(ChatFormatting.GREEN));
-        textConsumer.accept(Component.literal("• ย่อ + คลิกขวาค้าง (1.5 วิ): คมมีดวายุ ทะลุ 14 บล็อก ดาเมจ 6.0D (CD 3 วิ)").withStyle(ChatFormatting.GOLD));
+        textConsumer.accept(Component.literal("• คลิกขวา (บนพื้น): ยิง Wind Charge (CD 1 วิ) / ก้มหน้าลงพื้น: วายุทะยานฟ้า ดีดตัว+เป่าศัตรูลอย").withStyle(ChatFormatting.WHITE));
+        textConsumer.accept(Component.literal("• วิ่ง + คลิกขวา (ไม่ย่อ, สูง < 3 บล็อก): วายุพุ่งทะลวง 3.5D (Air Crit +50%) หลบหลีก+งัดลอย (CD 1.1 วิ) | สูง ≥ 3 บล็อก -> ดิ่งทุ่มกระแทกวายุ").withStyle(ChatFormatting.AQUA));
+        textConsumer.accept(Component.literal("• คลิกขวา (กลางอากาศ มองตรง/เงย): Riptide Dash + Gust 4.0D (Air Crit 6.0D)").withStyle(ChatFormatting.AQUA));
+        textConsumer.accept(Component.literal("• คลิกขวา (กลางอากาศ ก้มหน้า): ดิ่งทุ่มกระแทกระเบิดคมมีดวายุ 8 ทิศ 360° + Sonic Boom 6-8.5D (Air Crit +50%)").withStyle(ChatFormatting.AQUA));
+        textConsumer.accept(Component.literal("• คลิกขวาค้าง (สูงสุด 3 วิ): ม่านลมสะท้อน ปัดกระสุน + ปล่อยมือระเบิดสวนกลับ 3.5-7D (+2D ต่อกระสุนที่ปัดได้)").withStyle(ChatFormatting.YELLOW));
+        textConsumer.accept(Component.literal("• ย่อ + ก้มหน้า + คลิกขวา: ผลักศัตรู 4.5 บล็อก งัดลอย + 4.0D + Wither II (CD 3 วิ)").withStyle(ChatFormatting.GREEN));
+        textConsumer.accept(Component.literal("• ย่อ + คลิกขวาปล่อยไว: สุญญากาศรวบเวหา ดูดศัตรูรวมแล้วยกลอยค้างกลางอากาศ +3.0D (CD 2.25 วิ)").withStyle(ChatFormatting.GREEN));
+        textConsumer.accept(Component.literal("• ย่อ + คลิกขวาค้าง (1.5 วิ แล้วปล่อย): คมมีดวายุ ทะลุ 14 บล็อก ดาเมจ 6.0D (Air Crit 9.0D, CD 3 วิ)").withStyle(ChatFormatting.GOLD));
+        textConsumer.accept(Component.literal("• ย่อ + คลิกขวาค้างเต็ม (2.5 วิ): พายุหมุนพระพาย สูง 10 บล็อก กวาดไปข้างหน้า 12 บล็อก ดูดลอยแล้วระเบิดปิดฉาก (CD 5 วิ)").withStyle(ChatFormatting.LIGHT_PURPLE));
     }
 
     // ==========================================
@@ -159,12 +392,47 @@ public class TheBreathItem extends Item {
 
         if (!player.isUsingItem() || player.getUseItem() != stack) {
             clearLiveCharge(stack);
+            if (!player.isUsingItem()) {
+                clearChargeResistance(player);
+            }
         }
 
         boolean isHolding = slot == EquipmentSlot.MAINHAND || slot == EquipmentSlot.OFFHAND;
-        if (isHolding && player.isAutoSpinAttack()) {
+
+        // ตรวจจับการดิ่งทุ่มกระแทกพื้นของสกิลดิ่งวายุ 8 ทิศ
+        WindDropState drop = ACTIVE_WIND_DROPS.get(player.getUUID());
+        if (drop != null) {
+            player.resetFallDistance();
+            level.sendParticles(ParticleTypes.GUST, player.getX(), player.getY() + 0.8, player.getZ(), 2, 0.35, 0.35, 0.35, 0.05);
+            level.sendParticles(ParticleTypes.CLOUD, player.getX(), player.getY() + 0.8, player.getZ(), 4, 0.35, 0.35, 0.35, 0.04);
+            if (level.getGameTime() % 2 == 0) {
+                level.sendParticles(ParticleTypes.SWEEP_ATTACK, player.getX(), player.getY() + 0.7, player.getZ(), 1, 0.25, 0.25, 0.25, 0.0);
+            }
+
+            if (player.onGround() || player.isInWater() || level.getGameTime() >= drop.expireTick()) {
+                ACTIVE_WIND_DROPS.remove(player.getUUID());
+                if (player.isAutoSpinAttack()) {
+                    player.startAutoSpinAttack(1, 0.0f, ItemStack.EMPTY);
+                }
+                if (player.onGround()) {
+                    triggerAerialGaleDropImpact(level, player, drop.startY(), drop.multiplier());
+                }
+            }
+        } else if (isHolding && player.isAutoSpinAttack()) {
             level.sendParticles(ParticleTypes.GUST, player.getX(), player.getY() + 1.0, player.getZ(), 2, 0.3, 0.3, 0.3, 0.05);
-            level.sendParticles(ParticleTypes.SONIC_BOOM, player.getX(), player.getY() + 1.0, player.getZ(), 5, 0.3, 0.3, 0.3, 0.05);
+            level.sendParticles(ParticleTypes.CLOUD, player.getX(), player.getY() + 1.0, player.getZ(), 2, 0.25, 0.25, 0.25, 0.03);
+            if (level.getGameTime() % 3 == 0) {
+                level.sendParticles(ParticleTypes.SONIC_BOOM, player.getX(), player.getY() + 1.0, player.getZ(), 1, 0.2, 0.2, 0.2, 0.0);
+            }
+        }
+
+        // ออร่าสายลมหมุนรอบเท้าเมื่อถือดาบ
+        if (isHolding && !player.hasEffect(MobEffects.INVISIBILITY) && level.getGameTime() % 6 == 0) {
+            double angle = (level.getGameTime() * 0.28) % (Math.PI * 2.0);
+            double ox = Math.cos(angle) * 0.75;
+            double oz = Math.sin(angle) * 0.75;
+            level.sendParticles(ParticleTypes.CLOUD, player.getX() + ox, player.getY() + 0.25, player.getZ() + oz, 1, 0.04, 0.04, 0.04, 0.01);
+            level.sendParticles(ParticleTypes.CLOUD, player.getX() - ox, player.getY() + 0.25, player.getZ() - oz, 1, 0.04, 0.04, 0.04, 0.01);
         }
 
         if (!player.onGround()) {
@@ -183,7 +451,6 @@ public class TheBreathItem extends Item {
             player.addEffect(new MobEffectInstance(MobEffects.SPEED, 20, 0, true, false, true));
             player.addEffect(new MobEffectInstance(MobEffects.JUMP_BOOST, 20, 1, true, false, true));
         } else {
-            
             player.addEffect(new MobEffectInstance(MobEffects.STRENGTH, 20, 1, true, false, true));
         }
     }
@@ -196,8 +463,8 @@ public class TheBreathItem extends Item {
         ItemStack stack = player.getItemInHand(hand);
         double multiplier = !player.onGround() ? 1.15 : 1.0;
 
-        // สกิล 2: ย่อ + ก้มหน้าลงพื้น (>= 60 องศา) + คลิกขวา -> ผลักศัตรู 4 บล็อก + Wither II ทันที
-        if (player.isShiftKeyDown() && player.getXRot() >= 60.0F) {
+        // สกิล 2 (อัปเกรด): ย่อ + ก้มหน้า (>= 45 องศา) + คลิกขวา -> ผลักศัตรู 4.5 บล็อก งัดลอย + 4.0D + Wither II ทันที
+        if (player.isShiftKeyDown() && player.getXRot() >= 45.0F) {
             if (level instanceof ServerLevel serverLevel) {
                 boolean success = castWindPush(serverLevel, player, stack, multiplier);
                 return success ? InteractionResult.SUCCESS : InteractionResult.PASS;
@@ -211,6 +478,25 @@ public class TheBreathItem extends Item {
         if (lastTick != null && now - lastTick <= 7) {
             lockMap.put(player.getUUID(), now);
             return InteractionResult.PASS;
+        }
+
+        // สกิลวายุพุ่งทะลวง / ดิ่งทุ่มกระแทกวายุ: วิ่ง (sprinting) + คลิกขวา + ไม่ได้กดย่อ (!isShiftKeyDown)
+        // สูง < 3 บล็อก -> วายุพุ่งทะลวง (Wind Dash) | สูง >= 3 บล็อก -> ดิ่งทุ่มกระแทกวายุ 8 ทิศ (Aerial Gale Drop)
+        if (player.isSprinting() && !player.isShiftKeyDown() && !(player.getXRot() >= 30.0F)) {
+            boolean highInAir = isHighAboveGround(level, player, 3.0);
+            if (level instanceof ServerLevel serverLevel) {
+                if (highInAir) {
+                    startAerialGaleDrop(serverLevel, player, stack, multiplier);
+                } else {
+                    castWindDash(serverLevel, player, stack, multiplier);
+                }
+            }
+            lockMap.put(player.getUUID(), now);
+            return InteractionResult.SUCCESS;
+        }
+
+        if (!level.isClientSide()) {
+            DEFLECT_COUNT.put(player.getUUID(), 0);
         }
 
         player.startUsingItem(hand);
@@ -227,22 +513,39 @@ public class TheBreathItem extends Item {
         Map<UUID, Long> lockMap = level.isClientSide() ? HOLD_LOCK_CLIENT : HOLD_LOCK_SERVER;
         double multiplier = !player.onGround() ? 1.15 : 1.0;
 
+        // ระหว่างกดใช้/ชาร์จ -> ได้รับ Resistance III (amplifier 2)
+        if (!level.isClientSide()) {
+            player.addEffect(new MobEffectInstance(MobEffects.RESISTANCE, 12, 2, true, false, true));
+        }
+
         if (player.isShiftKeyDown()) {
-            // ==================== สกิล 4: ย่อ + คลิกขวาค้าง 1.5 วิ (30 ticks) -> คมมีดวายุ ====================
-            if (usedTicks >= 5 && usedTicks < 30) {
-                float ratio = usedTicks / 30.0F;
-                setLiveCharge(stack, ratio, lerpColor(COLOR_WIND_START, COLOR_WIND_FULL, ratio));
+            // ==================== ชาร์จ 2 ขั้น: 30 ticks (คมมีดวายุ) -> 50 ticks (พายุหมุนพระพาย) ====================
+            if (usedTicks >= 5 && usedTicks < 50) {
+                float ratio = usedTicks / 50.0F;
+                int barColor = usedTicks < 30
+                    ? lerpColor(COLOR_WIND_START, COLOR_WIND_FULL, usedTicks / 30.0F)
+                    : lerpColor(COLOR_WIND_FULL, COLOR_TORNADO_FULL, (usedTicks - 30.0F) / 20.0F);
+                setLiveCharge(stack, ratio, barColor);
             }
 
-            if (level instanceof ServerLevel serverLevel && usedTicks >= 8 && usedTicks < 30 && usedTicks % 6 == 0) {
-                serverLevel.sendParticles(ParticleTypes.CLOUD, player.getX(), player.getY() + 1.0, player.getZ(), 5, 0.4, 0.3, 0.4, 0.03);
-                serverLevel.playSound(null, player.getX(), player.getY(), player.getZ(),
-                    SoundEvents.BREEZE_INHALE, SoundSource.PLAYERS, 0.5f, 1.1f + (usedTicks / 30.0f) * 0.5f);
+            if (level instanceof ServerLevel serverLevel && usedTicks >= 8 && usedTicks < 50) {
+                if (usedTicks == 30) {
+                    // เสียงแจ้งเตือนว่าพร้อมปล่อยคมมีดวายุแล้ว (หรือชาร์จต่อเพื่อพายุหมุน!)
+                    serverLevel.playSound(null, player.getX(), player.getY(), player.getZ(),
+                        SoundEvents.BREEZE_WIND_CHARGE_BURST.value(), SoundSource.PLAYERS, 0.7f, 1.6f);
+                    serverLevel.sendParticles(ParticleTypes.GUST, player.getX(), player.getY() + 1.0, player.getZ(), 6, 0.5, 0.4, 0.5, 0.05);
+                } else if (usedTicks % 6 == 0) {
+                    serverLevel.sendParticles(ParticleTypes.CLOUD, player.getX(), player.getY() + 1.0, player.getZ(), 5, 0.4, 0.3, 0.4, 0.03);
+                    serverLevel.playSound(null, player.getX(), player.getY(), player.getZ(),
+                        SoundEvents.BREEZE_INHALE, SoundSource.PLAYERS, 0.5f, 1.0f + (usedTicks / 50.0f) * 0.6f);
+                }
             }
 
-            if (usedTicks >= 30) {
+            // ครบ 2.5 วิ (50 ticks) -> ปล่อยพายุหมุนพระพายอัตโนมัติ!
+            if (usedTicks >= 50) {
                 if (level instanceof ServerLevel serverLevel) {
-                    castGaleSlash(serverLevel, player, stack, multiplier);
+                    clearChargeResistance(player);
+                    castTempestTornado(serverLevel, player, stack, multiplier);
                 }
                 clearLiveCharge(stack);
                 lockMap.put(player.getUUID(), level.getGameTime());
@@ -261,9 +564,10 @@ public class TheBreathItem extends Item {
                 }
             }
 
-            // ครบเวลาสูงสุด 3 วิ -> ปิดม่านลม + ติด CD 1.5 วิ + กันลูป
             if (usedTicks >= maxDeflectTicks) {
-                if (level instanceof ServerLevel) {
+                if (level instanceof ServerLevel serverLevel) {
+                    clearChargeResistance(player);
+                    triggerWindDeflectBurst(serverLevel, player, multiplier, usedTicks);
                     player.getCooldowns().addCooldown(stack, 30);
                 }
                 clearLiveCharge(stack);
@@ -281,25 +585,389 @@ public class TheBreathItem extends Item {
             return false;
         }
 
+        clearChargeResistance(player);
+
         int usedTicks = getUseDuration(stack, entity) - timeLeft;
         double multiplier = !player.onGround() ? 1.15 : 1.0;
 
-        if (!player.isShiftKeyDown()) {
+        if (player.isShiftKeyDown()) {
+            DEFLECT_COUNT.remove(player.getUUID());
+            if (usedTicks < 12) {
+                // ย่อ + คลิกขวาปล่อยไว (มองตรง/เงย) -> สุญญากาศรวบเวหา (ดูดรวม + ยกลอยค้างกลางอากาศ)
+                return castVacuumLift(serverLevel, player, stack, multiplier);
+            } else if (usedTicks >= 30 && usedTicks < 50) {
+                // ปล่อยมือช่วง 1.5 - 2.4 วิ (30 - 49 ticks) -> คมมีดวายุ (Gale Slash)
+                castGaleSlash(serverLevel, player, stack, multiplier);
+                return true;
+            }
+        } else {
             if (usedTicks < 8) {
-                // ปล่อยไว -> สกิล 1 (บนพื้น: Wind Charge) หรือ สกิล 5 (กลางอากาศ: Air Dash)
+                DEFLECT_COUNT.remove(player.getUUID());
                 if (!player.onGround()) {
+                    // กลางอากาศ + ก้มหน้า (>= 30°) -> ดิ่งทุ่มกระแทกระเบิดคมมีดวายุ 8 ทิศ 360° / มองตรง-เงย -> Air Dash
+                    if (player.getXRot() >= 30.0F && !player.isSprinting()) {
+                        return startAerialGaleDrop(serverLevel, player, stack, multiplier);
+                    }
                     return castAirDash(serverLevel, player, stack, multiplier);
                 } else {
+                    // บนพื้น + ก้มหน้าลงพื้น (>= 35°) -> วายุทะยานฟ้า (ระเบิดลมดีดตัว + เป่าศัตรูลอย)
+                    Vec3 eyePos = player.getEyePosition();
+                    Vec3 lookVec = player.getLookAngle().normalize();
+                    BlockHitResult blockHit = serverLevel.clip(new ClipContext(
+                        eyePos, eyePos.add(lookVec.scale(4.5)),
+                        ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, player
+                    ));
+                    if (player.getXRot() >= 35.0F && blockHit.getType() == HitResult.Type.BLOCK) {
+                        return castUpdraftLaunch(serverLevel, player, stack, blockHit.getLocation(), lookVec, multiplier);
+                    }
                     return castWindCharge(serverLevel, player, stack);
                 }
             } else {
-                // ปล่อยหลังตั้งม่านลมสะท้อน -> ติดคูลดาวน์สั้นๆ 1.5 วิ (30 ticks)
+                // ปล่อยมือจากม่านลมสะท้อน -> ระเบิดลมสวนกลับ (Counter Burst)!
+                triggerWindDeflectBurst(serverLevel, player, multiplier, usedTicks);
                 player.getCooldowns().addCooldown(stack, 30);
                 return true;
             }
         }
 
         return false;
+    }
+
+    // ==================== สกิลวายุพุ่งทะลวง (วิ่ง + คลิกขวา ไม่ย่อ, สูง < 3 บล็อก — พุ่งไว หลบหลีกเก่ง + CD สั้น 1.1 วิ) ====================
+    private boolean castWindDash(ServerLevel serverLevel, Player player, ItemStack stack, double multiplier) {
+        Vec3 look = player.getLookAngle();
+        Vec3 horizLook = new Vec3(look.x, 0.0, look.z);
+        horizLook = horizLook.lengthSqr() > 1.0E-4 ? horizLook.normalize() : new Vec3(0, 0, 1);
+
+        Vec3 startPos = player.position().add(0.0, 0.9, 0.0);
+        float baseDamage = (float) (3.5 * multiplier);
+        Set<LivingEntity> hitTargets = new HashSet<>();
+
+        // เกลียวสายลมพุ่งทะลวงไกล 6.5 บล็อก + ตัดเฉือนศัตรูตามแนวพุ่ง
+        Vec3 rightVec = new Vec3(-horizLook.z, 0.0, horizLook.x);
+        for (double d = 0.5; d <= 6.5 * multiplier; d += 0.5) {
+            Vec3 pt = startPos.add(horizLook.scale(d));
+            double wing = Math.sin(d * 1.5) * 0.7;
+            Vec3 p1 = pt.add(rightVec.scale(wing));
+            Vec3 p2 = pt.subtract(rightVec.scale(wing));
+
+            serverLevel.sendParticles(ParticleTypes.CLOUD, p1.x, p1.y, p1.z, 3, 0.14, 0.16, 0.14, 0.05);
+            serverLevel.sendParticles(ParticleTypes.GUST, p2.x, p2.y, p2.z, 1, 0.12, 0.14, 0.12, 0.03);
+            if (d % 1.5 < 0.5) {
+                serverLevel.sendParticles(ParticleTypes.SWEEP_ATTACK, pt.x, pt.y + 0.1, pt.z, 1, 0.15, 0.15, 0.15, 0.0);
+            }
+
+            AABB hitBox = new AABB(pt.x - 1.15, pt.y - 1.0, pt.z - 1.15, pt.x + 1.15, pt.y + 1.2, pt.z + 1.15);
+            for (LivingEntity target : serverLevel.getEntitiesOfClass(LivingEntity.class, hitBox, e -> e != player && e.isAlive())) {
+                if (hitTargets.add(target)) {
+                    boolean airCrit = !target.onGround();
+                    float finalDamage = airCrit ? baseDamage * 1.5f : baseDamage;
+                    target.hurtServer(serverLevel, serverLevel.damageSources().playerAttack(player), finalDamage);
+
+                    // งัดศัตรูขึ้นเบาๆ เพื่อต่อคอมโบกลางอากาศ (Air Crit)
+                    target.setDeltaMovement(horizLook.x * 0.45, 0.55 * multiplier, horizLook.z * 0.45);
+                    target.syncVelocity = true;
+
+                    if (airCrit) {
+                        serverLevel.sendParticles(ParticleTypes.CRIT, target.getX(), target.getY() + 1.0, target.getZ(), 16, 0.4, 0.5, 0.4, 0.2);
+                        serverLevel.playSound(null, target.getX(), target.getY(), target.getZ(),
+                            SoundEvents.MACE_SMASH_AIR, SoundSource.PLAYERS, 1.0f, 1.3f);
+                    }
+                }
+            }
+        }
+
+        // พุ่งแรงและคล่องตัวกว่าธาตุไฟ + ช่วงพริบตาหลบหลีก (ล่องหน + ลดดาเมจชั่วครู่ + Speed II)
+        player.setDeltaMovement(horizLook.x * 1.95 * multiplier, 0.32, horizLook.z * 1.95 * multiplier);
+        player.syncVelocity = true;
+        player.resetFallDistance();
+        player.addEffect(new MobEffectInstance(MobEffects.SPEED, 50, 1, true, false, true));
+        
+        player.addEffect(new MobEffectInstance(MobEffects.RESISTANCE, 8, 1, true, false, true));
+
+        serverLevel.sendParticles(ParticleTypes.GUST_EMITTER_SMALL, startPos.x, startPos.y, startPos.z, 2, 0.3, 0.3, 0.3, 0.0);
+
+        serverLevel.playSound(null, player.getX(), player.getY(), player.getZ(),
+            SoundEvents.TRIDENT_RIPTIDE_1.value(), SoundSource.PLAYERS, 1.1f, 1.45f);
+        serverLevel.playSound(null, player.getX(), player.getY(), player.getZ(),
+            SoundEvents.BREEZE_WIND_CHARGE_BURST.value(), SoundSource.PLAYERS, 1.2f, 1.35f);
+        serverLevel.playSound(null, player.getX(), player.getY(), player.getZ(),
+            SoundEvents.PLAYER_ATTACK_SWEEP, SoundSource.PLAYERS, 1.0f, 1.3f);
+
+        player.getCooldowns().addCooldown(stack, 22); // CD 1.1 วิ (ไวกว่า Flame Dash ที่ 1.75 วิ)
+        return true;
+    }
+
+    // ==================== สกิลใหม่: ย่อ + คลิกขวาปล่อยไว -> สุญญากาศรวบเวหา (ดูดรวม + ยกลอยค้าง Setup Air Crit!) ====================
+    private boolean castVacuumLift(ServerLevel serverLevel, Player player, ItemStack stack, double multiplier) {
+        Vec3 eyePos = player.getEyePosition();
+        Vec3 look = player.getLookAngle().normalize();
+        Vec3 horizLook = new Vec3(look.x, 0.0, look.z);
+        horizLook = horizLook.lengthSqr() > 1.0E-4 ? horizLook.normalize() : new Vec3(0, 0, 1);
+
+        Vec3 desiredCenter = player.position().add(horizLook.scale(4.5));
+        BlockHitResult wallCheck = serverLevel.clip(new ClipContext(
+            eyePos, eyePos.add(horizLook.scale(4.5)),
+            ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, player
+        ));
+        Vec3 center = wallCheck.getType() != HitResult.Type.MISS
+            ? wallCheck.getLocation().subtract(horizLook.scale(0.8))
+            : desiredCenter;
+
+        double pullRadius = 8.5 * multiplier;
+        float damage = (float) (3.0 * multiplier);
+
+        serverLevel.playSound(null, center.x, center.y + 1.0, center.z,
+            SoundEvents.BREEZE_INHALE, SoundSource.PLAYERS, 1.35f, 0.85f);
+        serverLevel.playSound(null, center.x, center.y + 1.0, center.z,
+            SoundEvents.BREEZE_WHIRL, SoundSource.PLAYERS, 1.2f, 1.15f);
+        serverLevel.sendParticles(ParticleTypes.GUST_EMITTER_SMALL, center.x, center.y + 1.0, center.z, 3, 0.6, 0.5, 0.6, 0.0);
+
+        // วงแหวนกระแสลมวนดูดเข้าศูนย์กลาง
+        for (int i = 0; i < 20; i++) {
+            double angle = (2.0 * Math.PI * i) / 20.0;
+            double r = 3.2;
+            double px = center.x + Math.cos(angle) * r;
+            double pz = center.z + Math.sin(angle) * r;
+            serverLevel.sendParticles(ParticleTypes.CLOUD, px, center.y + 0.6 + (i % 3) * 0.4, pz, 2, 0.15, 0.15, 0.15, 0.03);
+            if (i % 4 == 0) {
+                serverLevel.sendParticles(ParticleTypes.SWEEP_ATTACK, center.x + Math.cos(angle) * 1.4, center.y + 1.2, center.z + Math.sin(angle) * 1.4, 1, 0.1, 0.1, 0.1, 0.0);
+            }
+        }
+
+        AABB area = new AABB(
+            center.x - pullRadius, center.y - 3.0, center.z - pullRadius,
+            center.x + pullRadius, center.y + 5.0, center.z + pullRadius
+        );
+        List<LivingEntity> targets = serverLevel.getEntitiesOfClass(
+            LivingEntity.class, area,
+            e -> e != player && e.isAlive() && !e.isSpectator()
+        );
+
+        for (LivingEntity target : targets) {
+            Vec3 toCenter = new Vec3(center.x - target.getX(), 0.0, center.z - target.getZ());
+            double dist = toCenter.length();
+            Vec3 pull = dist > 0.3 ? toCenter.normalize().scale(Math.min(dist * 0.28, 1.35)) : Vec3.ZERO;
+
+            target.hurtServer(serverLevel, serverLevel.damageSources().playerAttack(player), damage);
+            target.setDeltaMovement(pull.x, 0.72 * multiplier, pull.z);
+            target.syncVelocity = true;
+            // ลอยค้างเบาๆ 0.8 วิ ให้ต่อคอมโบ Air Dash / คมมีดวายุ ติด Air Crit ได้ง่ายๆ
+            target.addEffect(new MobEffectInstance(MobEffects.LEVITATION, 16, 0, true, false, true));
+            serverLevel.sendParticles(ParticleTypes.GUST, target.getX(), target.getY() + 0.8, target.getZ(), 3, 0.25, 0.25, 0.25, 0.04);
+        }
+
+        player.getCooldowns().addCooldown(stack, 30); // CD 2.25 วิ
+        return true;
+    }
+
+    // ==================== สกิลใหม่: บนพื้น + ก้มหน้าลงพื้น -> วายุทะยานฟ้า (ดีดตัวขึ้นสูง + เป่าศัตรูลอยตาม) ====================
+    private boolean castUpdraftLaunch(ServerLevel serverLevel, Player player, ItemStack stack, Vec3 hitPos, Vec3 lookVec, double multiplier) {
+        Vec3 opposite = lookVec.scale(-1.0);
+        double horizontalBoost = 1.5 * multiplier;
+        double verticalBoost = 1.85 * multiplier;
+
+        player.setDeltaMovement(opposite.x * horizontalBoost, verticalBoost, opposite.z * horizontalBoost);
+        player.syncVelocity = true;
+        player.resetFallDistance();
+
+        serverLevel.sendParticles(ParticleTypes.GUST_EMITTER_LARGE, hitPos.x, hitPos.y + 0.4, hitPos.z, 2, 0.4, 0.2, 0.4, 0.0);
+        serverLevel.sendParticles(ParticleTypes.CLOUD, hitPos.x, hitPos.y + 0.35, hitPos.z, 24, 0.8, 0.35, 0.8, 0.12);
+        serverLevel.sendParticles(ParticleTypes.GUST, hitPos.x, hitPos.y + 0.4, hitPos.z, 10, 0.7, 0.3, 0.7, 0.08);
+        serverLevel.sendParticles(ParticleTypes.SWEEP_ATTACK, hitPos.x, hitPos.y + 0.5, hitPos.z, 4, 0.9, 0.2, 0.9, 0.0);
+
+        serverLevel.playSound(null, hitPos.x, hitPos.y, hitPos.z,
+            SoundEvents.BREEZE_WIND_CHARGE_BURST.value(), SoundSource.PLAYERS, 1.3f, 1.05f);
+        serverLevel.playSound(null, hitPos.x, hitPos.y, hitPos.z,
+            SoundEvents.BREEZE_WHIRL, SoundSource.PLAYERS, 1.1f, 1.2f);
+        serverLevel.playSound(null, hitPos.x, hitPos.y, hitPos.z,
+            SoundEvents.WIND_CHARGE_THROW, SoundSource.PLAYERS, 1.0f, 0.9f);
+
+        // เป่าศัตรูรอบจุดดีดให้ลอยขึ้นฟ้าไปด้วยเพื่อไล่ฟัน Air Crit กลางอากาศ
+        double radius = 4.0 * multiplier;
+        float damage = (float) (3.5 * multiplier);
+        AABB area = new AABB(
+            hitPos.x - radius, hitPos.y - 1.5, hitPos.z - radius,
+            hitPos.x + radius, hitPos.y + 2.5, hitPos.z + radius
+        );
+        List<LivingEntity> targets = serverLevel.getEntitiesOfClass(
+            LivingEntity.class, area,
+            target -> target != player && target.isAlive()
+        );
+        for (LivingEntity target : targets) {
+            target.hurtServer(serverLevel, serverLevel.damageSources().playerAttack(player), damage);
+            Vec3 away = new Vec3(target.getX() - hitPos.x, 0.0, target.getZ() - hitPos.z);
+            Vec3 dir = away.lengthSqr() > 0.01 ? away.normalize() : Vec3.ZERO;
+            target.setDeltaMovement(dir.x * 0.45, 1.05 * multiplier, dir.z * 0.45);
+            target.syncVelocity = true;
+        }
+
+        // คูลดาวน์สั้น (0.7 วิ) เพื่อให้ต่อคอมโบกลางอากาศได้ทันที
+        player.getCooldowns().addCooldown(stack, 15);
+        return true;
+    }
+
+    // ==================== สกิลใหม่: กลางอากาศ + ก้มหน้า (>= 30°) หรือวิ่งสูง >= 3 บล็อก -> ดิ่งทุ่มกระแทกระเบิดคมมีดวายุ 8 ทิศ 360° (Air Crit +50%) ====================
+    private boolean startAerialGaleDrop(ServerLevel serverLevel, Player player, ItemStack stack, double multiplier) {
+        Vec3 look = player.getLookAngle().normalize();
+        double diveY = Math.min(look.y, -0.7);
+        Vec3 diveDir = new Vec3(look.x, diveY, look.z).normalize();
+
+        player.setDeltaMovement(diveDir.scale(2.05));
+        player.syncVelocity = true;
+        player.resetFallDistance();
+        player.startAutoSpinAttack(12, 0.0f, stack);
+
+        ACTIVE_WIND_DROPS.put(player.getUUID(), new WindDropState(
+            player.getY(), multiplier, serverLevel.getGameTime() + 55
+        ));
+
+        serverLevel.playSound(null, player.getX(), player.getY(), player.getZ(),
+            SoundEvents.BREEZE_WHIRL, SoundSource.PLAYERS, 1.2f, 1.25f);
+        serverLevel.playSound(null, player.getX(), player.getY(), player.getZ(),
+            SoundEvents.WIND_CHARGE_THROW, SoundSource.PLAYERS, 1.1f, 0.85f);
+
+        player.getCooldowns().addCooldown(stack, 30); // CD 1.5 วิ
+        return true;
+    }
+
+    private void triggerAerialGaleDropImpact(ServerLevel serverLevel, Player player, double startY, double multiplier) {
+        double dropHeight = Math.max(0.0, startY - player.getY());
+        double heightRatio = Math.clamp(dropHeight / 12.0, 0.0, 1.0);
+        double radius = 7.0 * multiplier;
+        float baseDamage = (float) ((6.0 + heightRatio * 2.5) * multiplier); // 6.0D - 8.5D (Air Crit +50% -> 9.0D - 12.75D)
+
+        serverLevel.playSound(null, player.getX(), player.getY(), player.getZ(),
+            SoundEvents.WARDEN_SONIC_BOOM, SoundSource.PLAYERS, 1.2f, 1.25f);
+        serverLevel.playSound(null, player.getX(), player.getY(), player.getZ(),
+            SoundEvents.PLAYER_ATTACK_SWEEP, SoundSource.PLAYERS, 1.4f, 1.15f);
+        serverLevel.playSound(null, player.getX(), player.getY(), player.getZ(),
+            SoundEvents.BREEZE_WIND_CHARGE_BURST.value(), SoundSource.PLAYERS, 1.4f, 0.95f);
+        serverLevel.playSound(null, player.getX(), player.getY(), player.getZ(),
+            SoundEvents.MACE_SMASH_AIR, SoundSource.PLAYERS, 1.1f, 1.1f);
+
+        serverLevel.sendParticles(ParticleTypes.GUST_EMITTER_LARGE, player.getX(), player.getY() + 0.6, player.getZ(), 2, 0.6, 0.3, 0.6, 0.0);
+        serverLevel.sendParticles(ParticleTypes.SONIC_BOOM, player.getX(), player.getY() + 0.9, player.getZ(), 3, 0.8, 0.3, 0.8, 0.0);
+
+        // ระเบิดเส้นคมมีดวายุพุ่งเฉือน 8 ทิศ 360° รอบจุดตกกระแทก
+        int directions = 8;
+        for (int dir = 0; dir < directions; dir++) {
+            double angle = (2.0 * Math.PI * dir) / directions;
+            double dx = Math.cos(angle);
+            double dz = Math.sin(angle);
+            for (double step = 1.4; step <= radius; step += 1.4) {
+                double px = player.getX() + dx * step;
+                double py = player.getY() + 0.65;
+                double pz = player.getZ() + dz * step;
+                serverLevel.sendParticles(ParticleTypes.SWEEP_ATTACK, px, py, pz, 1, 0.12, 0.12, 0.12, 0.0);
+                serverLevel.sendParticles(ParticleTypes.CLOUD, px, py, pz, 2, 0.22, 0.15, 0.22, 0.04);
+                if (step >= 2.8) {
+                    serverLevel.sendParticles(ParticleTypes.GUST, px, py, pz, 1, 0.2, 0.15, 0.2, 0.03);
+                }
+            }
+        }
+
+        AABB area = player.getBoundingBox().inflate(radius, 4.0, radius);
+        List<LivingEntity> targets = serverLevel.getEntitiesOfClass(
+            LivingEntity.class, area,
+            e -> e != player && e.isAlive() && e.distanceTo(player) <= radius + 0.5
+        );
+
+        for (LivingEntity target : targets) {
+            boolean airCrit = !target.onGround();
+            float finalDamage = airCrit ? baseDamage * 1.5f : baseDamage;
+            target.hurtServer(serverLevel, serverLevel.damageSources().playerAttack(player), finalDamage);
+
+            Vec3 away = target.position().subtract(player.position());
+            Vec3 horiz = new Vec3(away.x, 0.0, away.z);
+            Vec3 dir = horiz.lengthSqr() > 0.001 ? horiz.normalize() : player.getLookAngle();
+            target.setDeltaMovement(dir.x * 1.05 * multiplier, 0.72, dir.z * 1.05 * multiplier);
+            target.syncVelocity = true;
+
+            if (airCrit) {
+                serverLevel.sendParticles(ParticleTypes.CRIT, target.getX(), target.getY() + 1.0, target.getZ(), 18, 0.4, 0.5, 0.4, 0.2);
+                serverLevel.playSound(null, target.getX(), target.getY(), target.getZ(),
+                    SoundEvents.MACE_SMASH_AIR, SoundSource.PLAYERS, 1.1f, 1.25f);
+            }
+        }
+    }
+
+    // ==================== ระเบิดลมสวนกลับของสกิล 3 (Counter Burst 3.5-7D + โบนัสปัดกระสุน) ====================
+    private void triggerWindDeflectBurst(ServerLevel serverLevel, Player player, double multiplier, int usedTicks) {
+        float holdRatio = Math.clamp((usedTicks - 8.0F) / 52.0F, 0.0F, 1.0F);
+        int deflected = DEFLECT_COUNT.getOrDefault(player.getUUID(), 0);
+        DEFLECT_COUNT.remove(player.getUUID());
+
+        // ดาเมจ 3.5 - 7.0D ตามเวลาที่ตั้งม่าน + โบนัส +2.0D ต่อกระสุนที่ปัดได้ (สูงสุด 13.0D * multiplier)
+        float baseDamage = (float) (Math.min(3.5F + (holdRatio * 3.5F) + (deflected * 2.0F), 13.0F) * multiplier);
+        double radius = 5.5 * multiplier;
+
+        serverLevel.playSound(null, player.getX(), player.getY(), player.getZ(),
+            SoundEvents.BREEZE_WIND_CHARGE_BURST.value(), SoundSource.PLAYERS, 1.4f, 0.95f);
+        if (deflected > 0 || holdRatio >= 0.7F) {
+            serverLevel.playSound(null, player.getX(), player.getY(), player.getZ(),
+                SoundEvents.WARDEN_SONIC_BOOM, SoundSource.PLAYERS, 1.0f, 1.3f);
+            serverLevel.sendParticles(ParticleTypes.SONIC_BOOM, player.getX(), player.getY() + 1.0, player.getZ(), 1, 0.4, 0.3, 0.4, 0.0);
+        }
+
+        serverLevel.sendParticles(ParticleTypes.GUST_EMITTER_LARGE, player.getX(), player.getY() + 1.0, player.getZ(), 1, 0.0, 0.0, 0.0, 0.0);
+
+        int points = 24;
+        for (int i = 0; i < points; i++) {
+            double angle = 2 * Math.PI * i / points;
+            double px = player.getX() + Math.cos(angle) * radius;
+            double pz = player.getZ() + Math.sin(angle) * radius;
+            serverLevel.sendParticles(ParticleTypes.CLOUD, px, player.getY() + 0.7, pz, 2, 0.2, 0.2, 0.2, 0.04);
+            if (i % 2 == 0) {
+                serverLevel.sendParticles(ParticleTypes.GUST, px, player.getY() + 0.7, pz, 1, 0.2, 0.2, 0.2, 0.03);
+            }
+        }
+
+        AABB area = player.getBoundingBox().inflate(radius);
+        List<LivingEntity> targets = serverLevel.getEntitiesOfClass(
+            LivingEntity.class, area,
+            e -> e != player && e.isAlive() && e.distanceTo(player) <= radius
+        );
+        for (LivingEntity target : targets) {
+            boolean airCrit = !target.onGround();
+            float finalDamage = airCrit ? baseDamage * 1.5f : baseDamage;
+            target.hurtServer(serverLevel, serverLevel.damageSources().playerAttack(player), finalDamage);
+
+            Vec3 away = target.position().subtract(player.position());
+            Vec3 horiz = new Vec3(away.x, 0.0, away.z);
+            Vec3 dir = horiz.lengthSqr() > 0.001 ? horiz.normalize() : player.getLookAngle();
+            target.setDeltaMovement(dir.x * 1.35 * multiplier, 0.55, dir.z * 1.35 * multiplier);
+            target.syncVelocity = true;
+
+            if (airCrit) {
+                serverLevel.sendParticles(ParticleTypes.CRIT, target.getX(), target.getY() + 1.0, target.getZ(), 16, 0.4, 0.5, 0.4, 0.2);
+                serverLevel.playSound(null, target.getX(), target.getY(), target.getZ(),
+                    SoundEvents.MACE_SMASH_AIR, SoundSource.PLAYERS, 1.0f, 1.25f);
+            }
+        }
+    }
+
+    // ==================== สกิลอัลติ: พายุหมุนพระพาย (ย่อ + ค้าง 2.5 วิ) ====================
+    private void castTempestTornado(ServerLevel serverLevel, Player player, ItemStack stack, double multiplier) {
+        Vec3 look = player.getLookAngle();
+        Vec3 horizLook = new Vec3(look.x, 0.0, look.z);
+        horizLook = horizLook.lengthSqr() > 1.0E-4 ? horizLook.normalize() : new Vec3(0, 0, 1);
+
+        Vec3 startPos = player.position().add(horizLook.scale(2.0));
+        Vec3 stepVel = horizLook.scale(0.24 * multiplier); // วิ่งไปข้างหน้า ~12 บล็อกใน 50 ticks
+        long now = serverLevel.getServer().getTickCount();
+
+        ACTIVE_TORNADOES.add(new ActiveTornado(
+            player.getUUID(), serverLevel.dimension(), startPos, stepVel, multiplier, now, now + 50
+        ));
+
+        serverLevel.playSound(null, player.getX(), player.getY(), player.getZ(),
+            SoundEvents.BREEZE_WIND_CHARGE_BURST.value(), SoundSource.PLAYERS, 1.5f, 0.7f);
+        serverLevel.playSound(null, player.getX(), player.getY(), player.getZ(),
+            SoundEvents.BREEZE_WHIRL, SoundSource.PLAYERS, 1.4f, 0.85f);
+        serverLevel.sendParticles(ParticleTypes.GUST_EMITTER_LARGE, startPos.x, startPos.y + 1.0, startPos.z, 2, 0.5, 0.5, 0.5, 0.0);
+
+        player.getCooldowns().addCooldown(stack, 75); // CD 5 วิ
     }
 
     // ==================== สกิล 1: ยิง Wind Charge (CD 1 วิ) ====================
@@ -315,9 +983,9 @@ public class TheBreathItem extends Item {
         return true;
     }
 
-    // ==================== สกิล 2: ย่อ + ก้มหน้า + คลิกขวา ผลักศัตรู 4 บล็อก + Wither II (2 วิ) ====================
+    // ==================== สกิล 2 (อัปเกรด): ย่อ + ก้มหน้า (>= 45°) + คลิกขวา ผลักศัตรู 4.5 บล็อก งัดลอย + 4.0D + Wither II ====================
     private boolean castWindPush(ServerLevel serverLevel, Player player, ItemStack stack, double multiplier) {
-        double radius = 4.0 * multiplier;
+        double radius = 4.5 * multiplier;
         AABB area = player.getBoundingBox().inflate(radius);
         List<LivingEntity> targets = serverLevel.getEntitiesOfClass(
             LivingEntity.class,
@@ -335,22 +1003,33 @@ public class TheBreathItem extends Item {
 
         int witherTicks = (int) Math.round(40 * multiplier);
         double pushStrength = 1.4 * multiplier;
+        float baseDamage = (float) (4.0 * multiplier);
 
         for (LivingEntity target : targets) {
+            boolean airCrit = !target.onGround();
+            float finalDamage = airCrit ? baseDamage * 1.5f : baseDamage;
+            target.hurtServer(serverLevel, serverLevel.damageSources().playerAttack(player), finalDamage);
+
             Vec3 away = target.position().subtract(player.position());
             Vec3 horizontal = new Vec3(away.x, 0, away.z);
             Vec3 dir = horizontal.lengthSqr() > 0.001 ? horizontal.normalize() : player.getLookAngle();
 
-            target.setDeltaMovement(dir.x * pushStrength, 0.45 * multiplier, dir.z * pushStrength);
+            target.setDeltaMovement(dir.x * pushStrength, 0.65 * multiplier, dir.z * pushStrength);
             target.syncVelocity = true;
             target.addEffect(new MobEffectInstance(MobEffects.WITHER, witherTicks, 1));
+
+            if (airCrit) {
+                serverLevel.sendParticles(ParticleTypes.CRIT, target.getX(), target.getY() + 1.0, target.getZ(), 14, 0.4, 0.5, 0.4, 0.2);
+                serverLevel.playSound(null, target.getX(), target.getY(), target.getZ(),
+                    SoundEvents.MACE_SMASH_AIR, SoundSource.PLAYERS, 1.0f, 1.2f);
+            }
         }
 
         player.getCooldowns().addCooldown(stack, 60);
         return true;
     }
 
-    // ==================== สกิล 3: ม่านลมสะท้อน (ปัด/สะท้อนโปรเจกไทล์ทุกชนิด) ====================
+    // ==================== สกิล 3: ม่านลมสะท้อน (ปัด/สะท้อนโปรเจกไทล์ทุกชนิด + สะสมแต้มสวนกลับ) ====================
     private void runWindDeflect(ServerLevel serverLevel, Player player, double multiplier, int usedTicks) {
         double radius = 3.0 * multiplier;
 
@@ -362,8 +1041,10 @@ public class TheBreathItem extends Item {
                 double px = player.getX() + Math.cos(angle) * 1.4;
                 double py = player.getY() + 1.0 + Math.sin(angle * 2) * 0.3;
                 double pz = player.getZ() + Math.sin(angle) * 1.4;
-                serverLevel.sendParticles(ParticleTypes.CLOUD, px, py, pz, 2, 0.05, 0.05, 0.05, 0.01);
-                serverLevel.sendParticles(ParticleTypes.GUST, px, py, pz, 5, 0.05, 0.05, 0.05, 0.01);
+                serverLevel.sendParticles(ParticleTypes.CLOUD, px, py, pz, 1, 0.05, 0.05, 0.05, 0.01);
+                if (i % 2 == 0) {
+                    serverLevel.sendParticles(ParticleTypes.GUST, px, py, pz, 1, 0.05, 0.05, 0.05, 0.01);
+                }
             }
         }
         if (usedTicks % 9 == 0) {
@@ -385,16 +1066,18 @@ public class TheBreathItem extends Item {
             proj.setDeltaMovement(reflectDir.scale(speed));
             proj.syncVelocity = true;
 
+            DEFLECT_COUNT.put(player.getUUID(), DEFLECT_COUNT.getOrDefault(player.getUUID(), 0) + 1);
+
             serverLevel.playSound(null, proj.getX(), proj.getY(), proj.getZ(),
                 SoundEvents.BREEZE_WIND_CHARGE_BURST.value(), SoundSource.PLAYERS, 1.0f, 1.6f);
             serverLevel.sendParticles(ParticleTypes.GUST, proj.getX(), proj.getY(), proj.getZ(), 4, 0.2, 0.2, 0.2, 0.05);
         }
     }
 
-    // ==================== สกิล 4: ย่อ + คลิกขวาค้าง 1.5 วิ -> คมมีดวายุ (ทะลุ 14 บล็อก ดาเมจ 6.0D) ====================
+    // ==================== สกิล 4: ย่อ + คลิกขวาค้าง 1.5 วิ แล้วปล่อย -> คมมีดวายุ (Air Crit +50% ถ้าศัตรูลอย!) ====================
     private void castGaleSlash(ServerLevel serverLevel, Player player, ItemStack stack, double multiplier) {
         double maxRange = 14.0 * multiplier;
-        float damage = (float) (6.0 * multiplier);
+        float baseDamage = (float) (6.0 * multiplier);
 
         Vec3 startPos = player.getEyePosition().subtract(0, 0.2, 0);
         Vec3 lookVec = player.getLookAngle().normalize();
@@ -417,18 +1100,26 @@ public class TheBreathItem extends Item {
             Vec3 pos = startPos.add(lookVec.scale(d));
 
             if (d % 1.6 < 0.8) {
-                serverLevel.sendParticles(ParticleTypes.SWEEP_ATTACK, pos.x, pos.y, pos.z, 5, 0.05, 0.05, 0.5, 0.0);
+                serverLevel.sendParticles(ParticleTypes.SWEEP_ATTACK, pos.x, pos.y, pos.z, 2, 0.15, 0.15, 0.15, 0.0);
             }
-            serverLevel.sendParticles(ParticleTypes.GUST, pos.x, pos.y, pos.z, 4, 0.35, 0.2, 0.35, 0.02);
-            serverLevel.sendParticles(ParticleTypes.CLOUD, pos.x, pos.y, pos.z, 3, 0.4, 0.15, 0.4, 0.03);
-            
+            serverLevel.sendParticles(ParticleTypes.GUST, pos.x, pos.y, pos.z, 2, 0.3, 0.2, 0.3, 0.02);
+            serverLevel.sendParticles(ParticleTypes.CLOUD, pos.x, pos.y, pos.z, 3, 0.35, 0.15, 0.35, 0.03);
 
             AABB hitBox = new AABB(pos.x - 1.2, pos.y - 1.0, pos.z - 1.2, pos.x + 1.2, pos.y + 1.0, pos.z + 1.2);
             for (LivingEntity target : serverLevel.getEntitiesOfClass(LivingEntity.class, hitBox, e -> e != player && e.isAlive())) {
                 if (hitTargets.add(target)) {
-                    target.hurtServer(serverLevel, serverLevel.damageSources().playerAttack(player), damage);
+                    boolean airCrit = !target.onGround();
+                    float finalDamage = airCrit ? baseDamage * 1.5f : baseDamage;
+                    target.hurtServer(serverLevel, serverLevel.damageSources().playerAttack(player), finalDamage);
                     target.setDeltaMovement(lookVec.x * 1.1 * multiplier, 0.35, lookVec.z * 1.1 * multiplier);
                     target.syncVelocity = true;
+
+                    if (airCrit) {
+                        serverLevel.sendParticles(ParticleTypes.CRIT, target.getX(), target.getY() + 1.0, target.getZ(), 18, 0.4, 0.5, 0.4, 0.2);
+                        serverLevel.sendParticles(ParticleTypes.SONIC_BOOM, target.getX(), target.getY() + 1.0, target.getZ(), 1, 0.0, 0.0, 0.0, 0.0);
+                        serverLevel.playSound(null, target.getX(), target.getY(), target.getZ(),
+                            SoundEvents.MACE_SMASH_AIR, SoundSource.PLAYERS, 1.1f, 1.2f);
+                    }
                 }
             }
         }
@@ -436,14 +1127,14 @@ public class TheBreathItem extends Item {
         player.getCooldowns().addCooldown(stack, 60);
     }
 
-    // ==================== สกิล 5: กลางอากาศ + คลิกขวา Riptide Dash + Gust (ดาเมจ 4.0D) ====================
+    // ==================== สกิล 5: กลางอากาศ + คลิกขวา (มองตรง/เงย) Riptide Dash + Gust (Air Crit +50% ถ้าศัตรูลอย!) ====================
     private boolean castAirDash(ServerLevel serverLevel, Player player, ItemStack stack, double multiplier) {
         Vec3 lookDir = player.getLookAngle().normalize();
         double thrust = 1.5 * multiplier;
 
         Vec3 startPos = player.position().add(0, 1.0, 0);
         Set<LivingEntity> hitTargets = new HashSet<>();
-        float damage = (float) (4.0 * multiplier);
+        float baseDamage = (float) (4.0 * multiplier);
 
         for (double d = 0.5; d <= 3.0 * multiplier; d += 0.5) {
             Vec3 checkPos = startPos.add(lookDir.scale(d));
@@ -453,7 +1144,15 @@ public class TheBreathItem extends Item {
                 checkPos.x + 1.0, checkPos.y + 1.0, checkPos.z + 1.0);
             for (LivingEntity target : serverLevel.getEntitiesOfClass(LivingEntity.class, hitBox, e -> e != player && e.isAlive())) {
                 if (hitTargets.add(target)) {
-                    target.hurtServer(serverLevel, serverLevel.damageSources().playerAttack(player), damage);
+                    boolean airCrit = !target.onGround();
+                    float finalDamage = airCrit ? baseDamage * 1.5f : baseDamage;
+                    target.hurtServer(serverLevel, serverLevel.damageSources().playerAttack(player), finalDamage);
+
+                    if (airCrit) {
+                        serverLevel.sendParticles(ParticleTypes.CRIT, target.getX(), target.getY() + 1.0, target.getZ(), 18, 0.4, 0.5, 0.4, 0.2);
+                        serverLevel.playSound(null, target.getX(), target.getY(), target.getZ(),
+                            SoundEvents.MACE_SMASH_AIR, SoundSource.PLAYERS, 1.1f, 1.25f);
+                    }
                 }
             }
         }

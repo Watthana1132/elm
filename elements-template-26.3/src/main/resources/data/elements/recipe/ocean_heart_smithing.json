@@ -1,0 +1,9 @@
+{
+  "type": "minecraft:smithing_transform",
+  "template": "minecraft:stick",
+  "base": "minecraft:nether_star",
+  "addition": "minecraft:heart_of_the_sea",
+  "result": {
+    "id": "elements:ocean_heart"
+  }
+}

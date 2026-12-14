@@ -1,7 +1,9 @@
 {
-  "item.elements.terra_core": "Earth Root",
-  "item.elements.ocean_heart": "Ocean Heart",
-  "item.elements.the_breath": "The Breeze",
-  "item.elements.solar_lamp": "Solar Lamp",
-  "item.elements.mahabhuta": "Mahābhūta"
+  "item.elements.terra_core": "§a§lPhaSutha",
+  "item.elements.ocean_heart": "§b§lKongKa",
+  "item.elements.the_breath": "§f§lWayu",
+  "item.elements.solar_lamp": "§6§lMaha'aCKy",
+  "item.elements.mahabhuta": "§a§lJa§b§ltu§f§lra§6§lthep"
+  ,"key.category.elements.main": "Elements Mod",
+  "key.elements.cancel_tp": "Cancel Mahabhuta Teleport"
 }

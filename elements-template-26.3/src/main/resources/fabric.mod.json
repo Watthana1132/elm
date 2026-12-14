@@ -2,7 +2,7 @@
 	"schemaVersion": 1,
 	"id": "elements",
 	"version": "${version}",
-	"name": "Elements",
+	"name": "Juturathep",
 	"description": "This is an example description! Tell everyone what your mod is about!",
 	"authors": [
 		"Me!"
@@ -15,13 +15,14 @@
 	"icon": "assets/elements/icon.png",
 	"environment": "*",
 	"entrypoints": {
-		"main": [
-			"com.watt.Elements"
-		],
-		"client": [
-			"com.watt.client.ElementsClient"
-		]
-	},
+		"entrypoints": {
+  "main": [
+    "com.watt.Elements"
+  ],
+  "client": [
+    "com.watt.ElementsClient"
+  ]
+},
 	"mixins": [
 		"elements.mixins.json",
 		{
@@ -35,4 +36,4 @@
 		"java": ">=25",
 		"fabric-api": "*"
 	}
-}
+}}
