@@ -13,6 +13,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
 
 import net.fabricmc.fabric.api.entity.event.v1.ServerLivingEntityEvents;
+import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
 import net.minecraft.ChatFormatting;
 import net.minecraft.core.BlockPos;
@@ -20,6 +21,9 @@ import net.minecraft.core.Direction;
 import net.minecraft.core.Holder;
 import net.minecraft.core.particles.BlockParticleOption;
 import net.minecraft.core.particles.ParticleTypes;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.FloatTag;
+import net.minecraft.nbt.ListTag;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.MinecraftServer;
@@ -28,6 +32,7 @@ import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.sounds.SoundEvents;
 import net.minecraft.sounds.SoundSource;
 import net.minecraft.util.Mth;
+import net.minecraft.util.ProblemReporter;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
 import net.minecraft.world.damagesource.DamageSource;
@@ -35,12 +40,14 @@ import net.minecraft.world.effect.MobEffect;
 import net.minecraft.world.effect.MobEffectCategory;
 import net.minecraft.world.effect.MobEffectInstance;
 import net.minecraft.world.effect.MobEffects;
+import net.minecraft.world.entity.Display;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntitySpawnReason;
 import net.minecraft.world.entity.EntityTypes;
 import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.LightningBolt;
 import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.SlotAccess;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.entity.projectile.EvokerFangs;
 import net.minecraft.world.entity.projectile.Projectile;
@@ -55,6 +62,7 @@ import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.storage.TagValueInput;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.HitResult;
@@ -105,7 +113,7 @@ public class MahabhutaItem extends Item {
     private record CataclysmDropState(double startY, ElementResonance resonance, long expireTick) {}
     private static final Map<UUID, CataclysmDropState> ACTIVE_CATACLYSM_DROPS = new HashMap<>();
 
-    // ระบบปักหมุดวาร์ปจตุธาตุ: หน่วง 8 วิ (160 ticks) -> วาร์ป + ระเบิดสะสมดาเมจ 75% (Anti-Camp + Echo Recall) -> คูลดาวน์แยกเฉพาะ TP 2.25 วิ (45 ticks)
+    // ระบบปักหมุดวาร์ปจตุธาตุ: หน่วงเวลา -> วาร์ป + ระเบิดสะสมดาเมจ (Anti-Camp + Echo Recall) -> คูลดาวน์แยกเฉพาะ TP 2.25 วิ (45 ticks)
     private static final long TP_DELAY_TICKS = 240L;
     private static final long TP_COOLDOWN_TICKS = 45L;
     private static final float TP_ECHO_DAMAGE_RATIO = 0.45f;
@@ -114,22 +122,26 @@ public class MahabhutaItem extends Item {
     private static final float TP_HEAL_RATIO = 0.12f;
     private static final float TP_MAX_HEAL = 20.0f; // 
     private static final double TP_BURST_RADIUS = 7.0;
+    private static final int TP_MARKER_GLOW_COLOR = 0xFFDD55; // สีทองเรืองแสงของดาบปักหมุด (เปลี่ยนเป็น 0x55FFFF ได้ถ้าชอบสีฟ้า)
     private static class PendingAimTeleport {
         final UUID playerId;
         final ResourceKey<Level> dimension;
         final double targetX, targetY, targetZ;
         final long triggerTick;
+        final UUID markerEntityId;
         float storedDamage = 0.0f;
         boolean detonating = false;
 
         PendingAimTeleport(UUID playerId, ResourceKey<Level> dimension,
-                           double targetX, double targetY, double targetZ, long triggerTick) {
+                           double targetX, double targetY, double targetZ, long triggerTick,
+                           UUID markerEntityId) {
             this.playerId = playerId;
             this.dimension = dimension;
             this.targetX = targetX;
             this.targetY = targetY;
             this.targetZ = targetZ;
             this.triggerTick = triggerTick;
+            this.markerEntityId = markerEntityId;
         }
     }
     private static final Map<UUID, PendingAimTeleport> PENDING_AIM_TELEPORTS = new HashMap<>();
@@ -215,6 +227,12 @@ public class MahabhutaItem extends Item {
     public MahabhutaItem(Properties properties) {
         super(properties);
         ServerTickEvents.END_SERVER_TICK.register(MahabhutaItem::onServerTick);
+        ServerLifecycleEvents.SERVER_STOPPING.register(server -> {
+            for (PendingAimTeleport tp : PENDING_AIM_TELEPORTS.values()) {
+                discardAnchorMarker(server, tp);
+            }
+            PENDING_AIM_TELEPORTS.clear();
+        });
         ServerLivingEntityEvents.AFTER_DAMAGE.register((entity, source, baseDamageTaken, damageTaken, blocked) -> {
             if (!blocked && damageTaken > 0.0f) {
                 recordBlinkEchoDamage(entity, source, damageTaken);
@@ -226,6 +244,85 @@ public class MahabhutaItem extends Item {
             }
             return true;
         });
+    }
+
+    // เสกดาบมหาภูตลอยปักหมุนเรืองแสง (Display.ItemDisplay) ตรงจุดหมุดวาร์ป
+    private static UUID spawnAnchorMarker(ServerLevel level, double x, double y, double z, ItemStack swordStack) {
+        Display.ItemDisplay marker = EntityTypes.ITEM_DISPLAY.create(level, EntitySpawnReason.TRIGGERED);
+        if (marker == null) {
+            return null;
+        }
+
+        CompoundTag nbt = new CompoundTag();
+        nbt.putString("item_display", "fixed");
+        nbt.putString("billboard", "fixed");
+        nbt.putBoolean("Glowing", true);
+        nbt.putInt("glow_color_override", TP_MARKER_GLOW_COLOR);
+        nbt.putFloat("view_range", 2.0f);
+        nbt.putInt("teleport_duration", 2);
+
+        CompoundTag brightness = new CompoundTag();
+        brightness.putInt("sky", 15);
+        brightness.putInt("block", 15);
+        nbt.put("brightness", brightness);
+
+        CompoundTag transformation = new CompoundTag();
+        ListTag translation = new ListTag();
+        translation.add(FloatTag.valueOf(0.0f));
+        translation.add(FloatTag.valueOf(0.0f));
+        translation.add(FloatTag.valueOf(0.0f));
+        transformation.put("translation", translation);
+
+        ListTag scale = new ListTag();
+        scale.add(FloatTag.valueOf(1.45f));
+        scale.add(FloatTag.valueOf(1.45f));
+        scale.add(FloatTag.valueOf(1.45f));
+        transformation.put("scale", scale);
+
+        // หมุนแกน Z +135 องศา ให้ปลายดาบชี้ปักลงพื้นแนวตั้งตรงๆ
+        ListTag leftRot = new ListTag();
+        leftRot.add(FloatTag.valueOf(0.0f));
+        leftRot.add(FloatTag.valueOf(0.0f));
+        leftRot.add(FloatTag.valueOf(0.9238795f));
+        leftRot.add(FloatTag.valueOf(0.3826834f));
+        transformation.put("left_rotation", leftRot);
+
+        ListTag rightRot = new ListTag();
+        rightRot.add(FloatTag.valueOf(0.0f));
+        rightRot.add(FloatTag.valueOf(0.0f));
+        rightRot.add(FloatTag.valueOf(0.0f));
+        rightRot.add(FloatTag.valueOf(1.0f));
+        transformation.put("right_rotation", rightRot);
+
+        nbt.put("transformation", transformation);
+
+        marker.load(TagValueInput.create(ProblemReporter.DISCARDING, level.registryAccess(), nbt));
+        marker.setPos(x, y + 1.05, z);
+        marker.setGlowingTag(true);
+        marker.setNoGravity(true);
+
+        SlotAccess slot = marker.getSlot(0);
+        if (slot != null) {
+            slot.set(swordStack.copyWithCount(1));
+        }
+
+        level.addFreshEntity(marker);
+        return marker.getUUID();
+    }
+
+    // ลบดาบปักหมุดออกจากโลกทันทีเมื่อวาร์ป/ยกเลิก/ตาย/สลับมิติ
+    private static void discardAnchorMarker(MinecraftServer server, PendingAimTeleport tp) {
+        if (server == null || tp == null || tp.markerEntityId == null) {
+            return;
+        }
+        ServerLevel level = server.getLevel(tp.dimension);
+        if (level == null) {
+            return;
+        }
+        Entity marker = level.getEntity(tp.markerEntityId);
+        if (marker != null && marker.isAlive()) {
+            marker.discard();
+        }
     }
 
     // สะสมดาเมจที่ผู้เล่นทำได้ระหว่างที่หมุดวาร์ปกำลังนับถอยหลังอยู่
@@ -514,7 +611,7 @@ public class MahabhutaItem extends Item {
             }
         }
 
-        // 2.5 ปักหมุดวาร์ปจตุธาตุ (หน่วง 8 วิ + สะสมดาเมจ Echo Recall 75% + ระเบิด 4 ธาตุกันดักตี + ฮีลแบบสมดุล + CD แยก 2.25 วิหลังวาร์ป)
+        // 2.5 ปักหมุดวาร์ปจตุธาตุ (ดาบมหาภูตลอยปักหมุนเรืองแสง + สะสมดาเมจ Echo Recall + ระเบิด 4 ธาตุกันดักตี + ฮีลแบบสมดุล + CD แยก 2.25 วิหลังวาร์ป)
         if (!PENDING_AIM_TELEPORTS.isEmpty()) {
             var tpIt = PENDING_AIM_TELEPORTS.entrySet().iterator();
             while (tpIt.hasNext()) {
@@ -523,15 +620,29 @@ public class MahabhutaItem extends Item {
                 if (sp == null || !sp.isAlive() || sp.isSpectator()
                     || !sp.level().dimension().equals(tp.dimension)
                     || !(sp.level() instanceof ServerLevel tpLevel)) {
+                    discardAnchorMarker(server, tp);
                     tpIt.remove();
                     continue;
                 }
 
                 long ticksLeft = tp.triggerTick - now;
                 if (ticksLeft > 0) {
-                    // พาร์ติเคิลมาร์กจุดรวม 4 ธาตุลูปตลอดเวลานับถอยหลัง (เร่งจังหวะและหดวงในช่วง 2 วิสุดท้าย)
+                    // พาร์ติเคิลมาร์กจุดรวม 4 ธาตุ + หมุนดาบมหาภูตลอยเรืองแสงตลอดเวลานับถอยหลัง
                     if (ticksLeft % 2L == 0L) {
                         boolean finalPhase = ticksLeft <= 40L;
+
+                        // อัปเดตการหมุนและลอยขึ้นลงของดาบปักหมุด (เร่งหมุนเร็วขึ้นในช่วง 2 วิสุดท้าย)
+                        if (tp.markerEntityId != null) {
+                            Entity marker = tpLevel.getEntity(tp.markerEntityId);
+                            if (marker != null && marker.isAlive()) {
+                                float rotSpeed = finalPhase ? 18.0f : 6.0f;
+                                float yaw = (now * rotSpeed) % 360.0f;
+                                double bobY = tp.targetY + 1.05 + Math.sin(now * 0.14) * 0.14;
+                                marker.setPos(tp.targetX, bobY, tp.targetZ);
+                                marker.setYRot(yaw);
+                            }
+                        }
+
                         double spinSpeed = finalPhase ? 0.65 : 0.28;
                         double spin = now * spinSpeed;
                         double r = finalPhase ? (0.45 + (ticksLeft / 40.0) * 0.65) : 1.1;
@@ -584,8 +695,9 @@ public class MahabhutaItem extends Item {
                     continue;
                 }
 
-                // ครบกำหนดเวลา -> วาร์ปกลับจุดมาร์ก (ไม่จำกัดระยะในมิติเดียวกัน)
+                // ครบกำหนดเวลา -> สลายดาบปักหมุดแล้ววาร์ปกลับจุดมาร์ก (ไม่จำกัดระยะในมิติเดียวกัน)
                 tp.detonating = true;
+                discardAnchorMarker(server, tp);
                 tpIt.remove();
 
                 double px = sp.getX(), py = sp.getY(), pz = sp.getZ();
@@ -597,7 +709,7 @@ public class MahabhutaItem extends Item {
                 // เกราะทองกันดักตี 2 หัวใจ 3 วิ (Anti-Camp Absorption I)
                 sp.addEffect(new MobEffectInstance(MobEffects.ABSORPTION, 60, 0, true, false, true));
 
-                // ฮีลเลือดจากดาเมจที่สะสมไว้แบบสมดุล (12% ของดาเมจสะสม สูงสุด 3 หัวใจ)
+                // ฮีลเลือดจากดาเมจที่สะสมไว้แบบสมดุล
                 float healAmount = tp.storedDamage > 0.0f
                     ? Math.min(tp.storedDamage * TP_HEAL_RATIO, TP_MAX_HEAL)
                     : 0.0f;
@@ -605,7 +717,7 @@ public class MahabhutaItem extends Item {
                     sp.heal(healAmount);
                 }
 
-                // คำนวณดาเมจระเบิดจตุธาตุตอนวาร์ปถึงจุดหมุด: พื้นฐาน 4D + 75% ของดาเมจที่สะสมไว้ (เพดาน 35D)
+                // คำนวณดาเมจระเบิดจตุธาตุตอนวาร์ปถึงจุดหมุด
                 float burstDamage = Math.min(TP_BURST_BASE_DAMAGE + (tp.storedDamage * TP_ECHO_DAMAGE_RATIO), TP_BURST_MAX_DAMAGE);
                 AABB burstBox = AABB.ofSize(new Vec3(tx, ty, tz), TP_BURST_RADIUS * 2.0, 5.0, TP_BURST_RADIUS * 2.0);
                 List<LivingEntity> burstTargets = tpLevel.getEntitiesOfClass(
@@ -2520,14 +2632,16 @@ public class MahabhutaItem extends Item {
         if (!PENDING_AIM_TELEPORTS.containsKey(player.getUUID())) {
             if (tpCdUntil <= nowTick) {
                 Vec3 tpTarget = findSafeAimTeleportPos(serverLevel, player, 7.0);
+                UUID markerId = spawnAnchorMarker(serverLevel, tpTarget.x, tpTarget.y, tpTarget.z, stack);
                 PENDING_AIM_TELEPORTS.put(player.getUUID(), new PendingAimTeleport(
-                    player.getUUID(), serverLevel.dimension(), tpTarget.x, tpTarget.y, tpTarget.z, nowTick + TP_DELAY_TICKS
+                    player.getUUID(), serverLevel.dimension(), tpTarget.x, tpTarget.y, tpTarget.z, nowTick + TP_DELAY_TICKS, markerId
                 ));
                 serverLevel.playSound(null, tpTarget.x, tpTarget.y, tpTarget.z,
                     SoundEvents.AMETHYST_BLOCK_CHIME, SoundSource.PLAYERS, 1.0f, 1.15f);
                 serverLevel.sendParticles(ParticleTypes.END_ROD, tpTarget.x, tpTarget.y + 0.8, tpTarget.z, 12, 0.3, 0.5, 0.3, 0.06);
+                String delayStr = String.format(Locale.ROOT, "%.1f", TP_DELAY_TICKS / 20.0);
                 player.sendOverlayMessage(
-                    Component.literal("✦ ปักหมุดจตุธาตุ: วาร์ปใน 8.0 วิ ✦").withStyle(ChatFormatting.AQUA)
+                    Component.literal("✦ ปักหมุดจตุธาตุ: วาร์ปใน " + delayStr + " วิ ✦").withStyle(ChatFormatting.AQUA)
                 );
             } else {
                 String cdStr = String.format(Locale.ROOT, "%.1f", (tpCdUntil - nowTick) / 20.0);
@@ -2578,12 +2692,15 @@ public class MahabhutaItem extends Item {
         }
         return startY;
     }
+
     // เรียกจากฝั่ง Server เมื่อผู้เล่นกดปุ่ม Cancel TP
     public static void cancelPendingTeleport(ServerPlayer sp) {
         PendingAimTeleport removed = PENDING_AIM_TELEPORTS.remove(sp.getUUID());
         if (removed == null) {
             return; // ไม่ได้ปักหมุดอยู่ ไม่ต้องทำอะไร
         }
+
+        discardAnchorMarker(sp.level().getServer(), removed);
 
         if (sp.level() instanceof ServerLevel level && level.dimension().equals(removed.dimension)) {
             level.sendParticles(ParticleTypes.POOF, removed.targetX, removed.targetY + 0.8, removed.targetZ, 12, 0.3, 0.4, 0.3, 0.05);
