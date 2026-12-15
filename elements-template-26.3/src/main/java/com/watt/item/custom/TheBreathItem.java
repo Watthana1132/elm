@@ -92,7 +92,7 @@ public class TheBreathItem extends Item {
     }
     private static final List<ActiveTornado> ACTIVE_TORNADOES = new ArrayList<>();
 
-    // สกิล Passive คลิกซ้าย: คลื่นดาบลมแนวตัด (กว้าง 2 บล็อก สูง 1 บล็อก)
+    // สกิล Passive คลิกซ้าย: คลื่นดาบลม/สุญญากาศแนวตัด (กว้าง 2 บล็อก สูง 1 บล็อก — ปกติ=ลม | Shift=สุญญากาศดูด+งัดลอย)
     private static final long SLASH_WAVE_COOLDOWN_TICKS = 10L;   // คูลดาวน์คลื่นฟาด 0.5 วิ
     private static final float SLASH_WAVE_DAMAGE = 1.5f;         // ดาเมจคลื่นดาบ (ฮิตที่ 2)
     private static final double SLASH_WAVE_SPEED = 1.35;         // ความเร็วคลื่น (บล็อก/tick)
@@ -105,18 +105,20 @@ public class TheBreathItem extends Item {
         Vec3 pos;
         final Vec3 forward;
         final Vec3 right;
+        final boolean vacuumMode;
         final double multiplier;
         final long expireTick;
         int ageTicks = 0;
         final Set<UUID> hitTargets = new HashSet<>();
 
         ActiveSlashWave(UUID ownerId, ResourceKey<Level> dimension, Vec3 startPos,
-                        Vec3 forward, Vec3 right, double multiplier, long expireTick) {
+                        Vec3 forward, Vec3 right, boolean vacuumMode, double multiplier, long expireTick) {
             this.ownerId = ownerId;
             this.dimension = dimension;
             this.pos = startPos;
             this.forward = forward;
             this.right = right;
+            this.vacuumMode = vacuumMode;
             this.multiplier = multiplier;
             this.expireTick = expireTick;
         }
@@ -212,6 +214,7 @@ public class TheBreathItem extends Item {
         }
         SLASH_WAVE_COOLDOWN_UNTIL.put(player.getUUID(), now + SLASH_WAVE_COOLDOWN_TICKS);
 
+        boolean vacuumMode = player.isShiftKeyDown();
         double multiplier = !player.onGround() ? 1.15 : 1.0;
         Vec3 forward = player.getLookAngle().normalize();
         Vec3 flatRight = new Vec3(-forward.z, 0.0, forward.x);
@@ -219,13 +222,20 @@ public class TheBreathItem extends Item {
         Vec3 startPos = player.getEyePosition().subtract(0.0, 0.25, 0.0).add(forward.scale(1.0));
 
         ACTIVE_SLASH_WAVES.add(new ActiveSlashWave(
-            player.getUUID(), level.dimension(), startPos, forward, right, multiplier, now + SLASH_WAVE_MAX_TICKS
+            player.getUUID(), level.dimension(), startPos, forward, right, vacuumMode, multiplier, now + SLASH_WAVE_MAX_TICKS
         ));
 
         level.playSound(null, player.getX(), player.getY(), player.getZ(),
-            SoundEvents.PLAYER_ATTACK_SWEEP, SoundSource.PLAYERS, 0.9f, 1.25f);
-        level.playSound(null, player.getX(), player.getY(), player.getZ(),
-            SoundEvents.BREEZE_WIND_CHARGE_BURST.value(), SoundSource.PLAYERS, 0.65f, 1.45f);
+            SoundEvents.PLAYER_ATTACK_SWEEP, SoundSource.PLAYERS, 0.9f, vacuumMode ? 1.05f : 1.25f);
+        if (vacuumMode) {
+            level.playSound(null, player.getX(), player.getY(), player.getZ(),
+                SoundEvents.BREEZE_INHALE, SoundSource.PLAYERS, 0.85f, 1.25f);
+            level.playSound(null, player.getX(), player.getY(), player.getZ(),
+                SoundEvents.BREEZE_WHIRL, SoundSource.PLAYERS, 0.65f, 1.4f);
+        } else {
+            level.playSound(null, player.getX(), player.getY(), player.getZ(),
+                SoundEvents.BREEZE_WIND_CHARGE_BURST.value(), SoundSource.PLAYERS, 0.65f, 1.45f);
+        }
     }
 
     // ลบ Resistance III ทันทีเมื่อหยุดชาร์จ/ปล่อยสกิล
@@ -281,7 +291,12 @@ public class TheBreathItem extends Item {
 
                 BlockPos centerBlock = BlockPos.containing(wave.pos.x, wave.pos.y, wave.pos.z);
                 if (!level.getBlockState(centerBlock).getCollisionShape(level, centerBlock).isEmpty()) {
-                    level.sendParticles(ParticleTypes.CLOUD, wave.pos.x, wave.pos.y, wave.pos.z, 8, 0.3, 0.2, 0.3, 0.05);
+                    if (wave.vacuumMode) {
+                        level.sendParticles(ParticleTypes.REVERSE_PORTAL, wave.pos.x, wave.pos.y, wave.pos.z, 10, 0.3, 0.2, 0.3, 0.05);
+                        level.sendParticles(ParticleTypes.END_ROD, wave.pos.x, wave.pos.y, wave.pos.z, 4, 0.25, 0.2, 0.25, 0.04);
+                    } else {
+                        level.sendParticles(ParticleTypes.CLOUD, wave.pos.x, wave.pos.y, wave.pos.z, 8, 0.3, 0.2, 0.3, 0.05);
+                    }
                     waveIt.remove();
                     continue;
                 }
@@ -292,9 +307,16 @@ public class TheBreathItem extends Item {
                     double curveFwd = (1.0 - t * t) * 0.45;
                     Vec3 pt = wave.pos.add(wave.right.scale(sideOffset)).add(wave.forward.scale(curveFwd));
 
-                    level.sendParticles(ParticleTypes.CLOUD, pt.x, pt.y, pt.z, 2, 0.06, 0.22, 0.06, 0.02);
-                    if (Math.abs(i) <= 2) {
-                        level.sendParticles(ParticleTypes.END_ROD, pt.x, pt.y, pt.z, 1, 0.04, 0.15, 0.04, 0.01);
+                    if (wave.vacuumMode) {
+                        level.sendParticles(ParticleTypes.END_ROD, pt.x, pt.y, pt.z, 2, 0.05, 0.18, 0.05, 0.01);
+                        if (Math.abs(i) <= 3) {
+                            level.sendParticles(ParticleTypes.REVERSE_PORTAL, pt.x, pt.y, pt.z, 2, 0.08, 0.2, 0.08, 0.03);
+                        }
+                    } else {
+                        level.sendParticles(ParticleTypes.CLOUD, pt.x, pt.y, pt.z, 2, 0.06, 0.22, 0.06, 0.02);
+                        if (Math.abs(i) <= 2) {
+                            level.sendParticles(ParticleTypes.END_ROD, pt.x, pt.y, pt.z, 1, 0.04, 0.15, 0.04, 0.01);
+                        }
                     }
                 }
                 if (wave.ageTicks % 2 == 1) {
@@ -329,8 +351,20 @@ public class TheBreathItem extends Item {
                         }
 
                         Vec3 curVel = target.getDeltaMovement();
-                        target.setDeltaMovement(curVel.x + wave.forward.x * 0.25, Math.max(curVel.y, 0.28), curVel.z + wave.forward.z * 0.25);
-                        target.syncVelocity = true;
+                        if (wave.vacuumMode) {
+                            // คลื่นสุญญากาศ: ดูดม็อบเข้าหาผู้เล่น + ยกลอยเบาๆ เปิดจังหวะ Air Crit!
+                            Vec3 pullDir = owner != null
+                                ? new Vec3(owner.getX() - target.getX(), 0.0, owner.getZ() - target.getZ())
+                                : wave.forward.scale(-1.0);
+                            Vec3 pullNorm = pullDir.lengthSqr() > 0.01 ? pullDir.normalize() : Vec3.ZERO;
+                            target.setDeltaMovement(pullNorm.x * 0.45 * wave.multiplier, Math.max(curVel.y, 0.42 * wave.multiplier), pullNorm.z * 0.45 * wave.multiplier);
+                            target.syncVelocity = true;
+                            level.sendParticles(ParticleTypes.REVERSE_PORTAL, target.getX(), target.getY() + target.getBbHeight() * 0.5, target.getZ(), 14, 0.4, 0.45, 0.4, 0.06);
+                            level.sendParticles(ParticleTypes.GUST, target.getX(), target.getY() + 0.5, target.getZ(), 2, 0.25, 0.25, 0.25, 0.02);
+                        } else {
+                            target.setDeltaMovement(curVel.x + wave.forward.x * 0.25, Math.max(curVel.y, 0.28), curVel.z + wave.forward.z * 0.25);
+                            target.syncVelocity = true;
+                        }
                     }
                 }
             }
@@ -534,7 +568,7 @@ public class TheBreathItem extends Item {
         textConsumer.accept(Component.literal("✦ ธาตุลม (Wind Element)").withStyle(ChatFormatting.AQUA, ChatFormatting.BOLD));
         textConsumer.accept(Component.literal("• Passive บนพื้น: Regen I, Speed I, Jump Boost II (ขณะชาร์จได้ Resistance III)").withStyle(ChatFormatting.GRAY));
         textConsumer.accept(Component.literal("• Passive กลางอากาศ: Strength II + ไม่เจ็บตกที่สูง (+พลังสกิล 15%) | Air Crit ทุกครั้ง -> Speed II 3 วิ + ฮีล 0.5♥ (Tailwind)").withStyle(ChatFormatting.GRAY));
-        textConsumer.accept(Component.literal("• คลิกซ้าย (Passive คลื่นดาบลมแนวตัด 2x1): ฟาดคลื่นลมงัดศัตรูเบาๆ (Air Crit +50%)").withStyle(ChatFormatting.AQUA));
+        textConsumer.accept(Component.literal("• คลิกซ้าย (Passive คลื่นดาบแนวตัด 2x1): ปกติ=คลื่นลม | Shift=คลื่นสุญญากาศ (ดูดเข้าหาตัว+ยกลอยเปิด Air Crit)").withStyle(ChatFormatting.AQUA));
         textConsumer.accept(Component.literal("• คอมโบ 3 ฮิต (กระโชกงัดเวหา): ฟันฮิตที่ 3 งัดศัตรูลอยฟ้า +3.0D เปิดจังหวะ Air Crit (+50%)").withStyle(ChatFormatting.YELLOW));
         textConsumer.accept(Component.literal(""));
         textConsumer.accept(Component.literal("• คลิกขวา (บนพื้น): กระสุนวายุทะลวง (Cyclone Bolt) ระเบิดงัดศัตรูลอย 3 บล็อก +3.5D (CD 1 วิ) / ก้มพื้น: วายุทะยานฟ้า").withStyle(ChatFormatting.WHITE));
@@ -733,18 +767,24 @@ public class TheBreathItem extends Item {
         }
 
         // สกิลวายุพุ่งทะลวง / ดิ่งทุ่มกระแทกวายุ: วิ่ง (sprinting) + คลิกขวา + ไม่ได้กดย่อ (!isShiftKeyDown)
-        // สูง < 3 บล็อก -> วายุพุ่งทะลวง (Wind Dash) | สูง >= 3 บล็อก -> ดิ่งทุ่มกระแทกวายุ 8 ทิศ (Aerial Gale Drop)
-        if (player.isSprinting() && !player.isShiftKeyDown() && !(player.getXRot() >= 30.0F)) {
+        // กลางอากาศ + ก้มหน้า (>= 30°) หรือสูง >= 3 บล็อก -> ดิ่งทุ่มกระแทกวายุ 8 ทิศ (Aerial Gale Drop) ทันที
+        // บนพื้น/ต่ำกว่า 3 บล็อก (และไม่ได้ก้มหน้า >= 30°) -> วายุพุ่งทะลวง (Wind Dash)
+        if (player.isSprinting() && !player.isShiftKeyDown()) {
+            boolean lookDownInAir = !player.onGround() && player.getXRot() >= 30.0F;
             boolean highInAir = isHighAboveGround(level, player, 3.0);
-            if (level instanceof ServerLevel serverLevel) {
-                if (highInAir) {
+            if (lookDownInAir || highInAir) {
+                if (level instanceof ServerLevel serverLevel) {
                     startAerialGaleDrop(serverLevel, player, stack, multiplier);
-                } else {
+                }
+                lockMap.put(player.getUUID(), now);
+                return InteractionResult.SUCCESS;
+            } else if (player.getXRot() < 30.0F) {
+                if (level instanceof ServerLevel serverLevel) {
                     castWindDash(serverLevel, player, stack, multiplier);
                 }
+                lockMap.put(player.getUUID(), now);
+                return InteractionResult.SUCCESS;
             }
-            lockMap.put(player.getUUID(), now);
-            return InteractionResult.SUCCESS;
         }
 
         if (!level.isClientSide()) {
@@ -859,8 +899,8 @@ public class TheBreathItem extends Item {
             if (usedTicks < 8) {
                 DEFLECT_COUNT.remove(player.getUUID());
                 if (!player.onGround()) {
-                    // กลางอากาศ + ก้มหน้า (>= 30°) -> ดิ่งทุ่มกระแทกระเบิดคมมีดวายุ 8 ทิศ 360° / มองตรง-เงย -> Air Dash
-                    if (player.getXRot() >= 30.0F && !player.isSprinting()) {
+                    // กลางอากาศ + ก้มหน้า (>= 30°) -> ดิ่งทุ่มกระแทกระเบิดคมมีดวายุ 8 ทิศ 360° (ติดเสมอแม้กด Sprinting ค้าง) / มองตรง-เงย -> Air Dash
+                    if (player.getXRot() >= 30.0F) {
                         return startAerialGaleDrop(serverLevel, player, stack, multiplier);
                     }
                     return castAirDash(serverLevel, player, stack, multiplier);

@@ -86,7 +86,7 @@ public class TerraCoreItem extends Item {
     private record EarthquakeDropState(double startY, double multiplier, long expireTick) {}
     private static final Map<UUID, EarthquakeDropState> ACTIVE_EARTHQUAKE_DROPS = new HashMap<>();
 
-    // สกิล Passive คลิกซ้าย: คลื่นดาบพสุธาแนวตัด (กว้าง 2 บล็อก สูง 1 บล็อก)
+    // สกิล Passive คลิกซ้าย: คลื่นดาบพสุธา/ศิลาคริสตัลแนวตัด (กว้าง 2 บล็อก สูง 1 บล็อก — ปกติ=พสุธา | Shift=ศิลาคริสตัลแปะ Glowing)
     private static final long SLASH_WAVE_COOLDOWN_TICKS = 10L;   // คูลดาวน์คลื่นฟาด 0.5 วิ
     private static final float SLASH_WAVE_DAMAGE = 1.5f;         // ดาเมจคลื่นดาบ (ฮิตที่ 2)
     private static final double SLASH_WAVE_SPEED = 1.35;         // ความเร็วคลื่น (บล็อก/tick)
@@ -99,18 +99,20 @@ public class TerraCoreItem extends Item {
         Vec3 pos;
         final Vec3 forward;
         final Vec3 right;
+        final boolean crystalMode;
         final double multiplier;
         final long expireTick;
         int ageTicks = 0;
         final Set<UUID> hitTargets = new HashSet<>();
 
         ActiveSlashWave(UUID ownerId, ResourceKey<Level> dimension, Vec3 startPos,
-                        Vec3 forward, Vec3 right, double multiplier, long expireTick) {
+                        Vec3 forward, Vec3 right, boolean crystalMode, double multiplier, long expireTick) {
             this.ownerId = ownerId;
             this.dimension = dimension;
             this.pos = startPos;
             this.forward = forward;
             this.right = right;
+            this.crystalMode = crystalMode;
             this.multiplier = multiplier;
             this.expireTick = expireTick;
         }
@@ -154,6 +156,7 @@ public class TerraCoreItem extends Item {
         }
         SLASH_WAVE_COOLDOWN_UNTIL.put(player.getUUID(), now + SLASH_WAVE_COOLDOWN_TICKS);
 
+        boolean crystalMode = player.isShiftKeyDown();
         double multiplier = player.onGround() ? 1.0 : 0.85;
         Vec3 forward = player.getLookAngle().normalize();
         Vec3 flatRight = new Vec3(-forward.z, 0.0, forward.x);
@@ -161,13 +164,20 @@ public class TerraCoreItem extends Item {
         Vec3 startPos = player.getEyePosition().subtract(0.0, 0.25, 0.0).add(forward.scale(1.0));
 
         ACTIVE_SLASH_WAVES.add(new ActiveSlashWave(
-            player.getUUID(), level.dimension(), startPos, forward, right, multiplier, now + SLASH_WAVE_MAX_TICKS
+            player.getUUID(), level.dimension(), startPos, forward, right, crystalMode, multiplier, now + SLASH_WAVE_MAX_TICKS
         ));
 
         level.playSound(null, player.getX(), player.getY(), player.getZ(),
-            SoundEvents.PLAYER_ATTACK_SWEEP, SoundSource.PLAYERS, 0.9f, 1.15f);
-        level.playSound(null, player.getX(), player.getY(), player.getZ(),
-            SoundEvents.CREAKING_ATTACK, SoundSource.PLAYERS, 0.6f, 1.25f);
+            SoundEvents.PLAYER_ATTACK_SWEEP, SoundSource.PLAYERS, 0.9f, crystalMode ? 1.35f : 1.15f);
+        if (crystalMode) {
+            level.playSound(null, player.getX(), player.getY(), player.getZ(),
+                SoundEvents.AMETHYST_BLOCK_CHIME, SoundSource.PLAYERS, 0.85f, 1.25f);
+            level.playSound(null, player.getX(), player.getY(), player.getZ(),
+                SoundEvents.STONE_PLACE, SoundSource.PLAYERS, 0.6f, 1.2f);
+        } else {
+            level.playSound(null, player.getX(), player.getY(), player.getZ(),
+                SoundEvents.CREAKING_ATTACK, SoundSource.PLAYERS, 0.6f, 1.25f);
+        }
     }
 
     private static void onServerTick(MinecraftServer server) {
@@ -177,9 +187,10 @@ public class TerraCoreItem extends Item {
             SLASH_WAVE_COOLDOWN_UNTIL.entrySet().removeIf(entry -> entry.getValue() <= now);
         }
 
-        // 0.5 อัปเดตคลื่นดาบพสุธาแนวตัด (Passive คลิกซ้าย — กว้าง 2 สูง 1 บล็อก)
+        // 0.5 อัปเดตคลื่นดาบพสุธา/ศิลาคริสตัลแนวตัด (Passive คลิกซ้าย — กว้าง 2 สูง 1 บล็อก)
         if (!ACTIVE_SLASH_WAVES.isEmpty()) {
             BlockParticleOption mossParticle = new BlockParticleOption(ParticleTypes.BLOCK, Blocks.MOSS_BLOCK.defaultBlockState());
+            BlockParticleOption amethystParticle = new BlockParticleOption(ParticleTypes.BLOCK, Blocks.AMETHYST_BLOCK.defaultBlockState());
             var waveIt = ACTIVE_SLASH_WAVES.iterator();
             while (waveIt.hasNext()) {
                 ActiveSlashWave wave = waveIt.next();
@@ -197,8 +208,13 @@ public class TerraCoreItem extends Item {
 
                 BlockPos centerBlock = BlockPos.containing(wave.pos.x, wave.pos.y, wave.pos.z);
                 if (!level.getBlockState(centerBlock).getCollisionShape(level, centerBlock).isEmpty()) {
-                    level.sendParticles(mossParticle, wave.pos.x, wave.pos.y, wave.pos.z, 10, 0.3, 0.2, 0.3, 0.08);
-                    level.sendParticles(ParticleTypes.WHITE_ASH, wave.pos.x, wave.pos.y, wave.pos.z, 6, 0.25, 0.2, 0.25, 0.04);
+                    if (wave.crystalMode) {
+                        level.sendParticles(amethystParticle, wave.pos.x, wave.pos.y, wave.pos.z, 10, 0.3, 0.2, 0.3, 0.08);
+                        level.sendParticles(ParticleTypes.CRIT, wave.pos.x, wave.pos.y, wave.pos.z, 6, 0.25, 0.2, 0.25, 0.06);
+                    } else {
+                        level.sendParticles(mossParticle, wave.pos.x, wave.pos.y, wave.pos.z, 10, 0.3, 0.2, 0.3, 0.08);
+                        level.sendParticles(ParticleTypes.WHITE_ASH, wave.pos.x, wave.pos.y, wave.pos.z, 6, 0.25, 0.2, 0.25, 0.04);
+                    }
                     waveIt.remove();
                     continue;
                 }
@@ -209,12 +225,22 @@ public class TerraCoreItem extends Item {
                     double curveFwd = (1.0 - tVal * tVal) * 0.45;
                     Vec3 pt = wave.pos.add(wave.right.scale(sideOffset)).add(wave.forward.scale(curveFwd));
 
-                    level.sendParticles(mossParticle, pt.x, pt.y, pt.z, 3, 0.06, 0.22, 0.06, 0.05);
-                    if (Math.abs(i) <= 2) {
-                        level.sendParticles(ParticleTypes.WHITE_ASH, pt.x, pt.y, pt.z, 2, 0.05, 0.16, 0.05, 0.02);
-                    }
-                    if (i == 0) {
-                        level.sendParticles(ParticleTypes.TOTEM_OF_UNDYING, pt.x, pt.y, pt.z, 1, 0.06, 0.14, 0.06, 0.03);
+                    if (wave.crystalMode) {
+                        level.sendParticles(amethystParticle, pt.x, pt.y, pt.z, 3, 0.06, 0.22, 0.06, 0.05);
+                        if (Math.abs(i) <= 2) {
+                            level.sendParticles(ParticleTypes.CRIT, pt.x, pt.y, pt.z, 1, 0.05, 0.16, 0.05, 0.04);
+                        }
+                        if (i == 0) {
+                            level.sendParticles(ParticleTypes.END_ROD, pt.x, pt.y, pt.z, 1, 0.05, 0.14, 0.05, 0.02);
+                        }
+                    } else {
+                        level.sendParticles(mossParticle, pt.x, pt.y, pt.z, 3, 0.06, 0.22, 0.06, 0.05);
+                        if (Math.abs(i) <= 2) {
+                            level.sendParticles(ParticleTypes.WHITE_ASH, pt.x, pt.y, pt.z, 2, 0.05, 0.16, 0.05, 0.02);
+                        }
+                        if (i == 0) {
+                            level.sendParticles(ParticleTypes.TOTEM_OF_UNDYING, pt.x, pt.y, pt.z, 1, 0.06, 0.14, 0.06, 0.03);
+                        }
                     }
                 }
                 if (wave.ageTicks % 2 == 1) {
@@ -242,9 +268,23 @@ public class TerraCoreItem extends Item {
                         var src = owner != null ? level.damageSources().playerAttack(owner) : level.damageSources().magic();
                         target.setInvulnerableTime(0);
                         target.hurtServer(level, src, dmg);
-                        target.addEffect(new MobEffectInstance(MobEffects.SLOWNESS, 40, 0));
-                        if (owner != null) {
-                            triggerShatterMark(level, owner, target, wave.multiplier);
+
+                        if (wave.crystalMode) {
+                            // คลื่นศิลาคริสตัล: แปะ Weakness I + Glowing 3 วิ (เปิด Shatter Mark / Swap TP!) + กดม็อบกลางอากาศร่วงพื้น
+                            target.addEffect(new MobEffectInstance(MobEffects.WEAKNESS, 60, 0));
+                            target.addEffect(new MobEffectInstance(MobEffects.GLOWING, 60, 0));
+                            if (!target.onGround()) {
+                                Vec3 curVel = target.getDeltaMovement();
+                                target.setDeltaMovement(curVel.x * 0.3, -1.1, curVel.z * 0.3);
+                                target.syncVelocity = true;
+                            }
+                            level.sendParticles(amethystParticle, target.getX(), target.getY() + target.getBbHeight() * 0.5, target.getZ(), 14, 0.4, 0.45, 0.4, 0.08);
+                            level.sendParticles(ParticleTypes.CRIT, target.getX(), target.getY() + target.getBbHeight() * 0.5, target.getZ(), 10, 0.35, 0.45, 0.35, 0.08);
+                        } else {
+                            target.addEffect(new MobEffectInstance(MobEffects.SLOWNESS, 40, 0));
+                            if (owner != null) {
+                                triggerShatterMark(level, owner, target, wave.multiplier);
+                            }
                         }
                     }
                 }
@@ -448,7 +488,7 @@ public class TerraCoreItem extends Item {
     public void appendHoverText(ItemStack stack, TooltipContext context, TooltipDisplay displayComponent, Consumer<Component> textConsumer, TooltipFlag flag) {
         textConsumer.accept(Component.literal("✦ ธาตุดิน (Earth Element)").withStyle(ChatFormatting.DARK_GREEN, ChatFormatting.BOLD));
         textConsumer.accept(Component.literal("• Passive: ตีนเหยียบบนพสุธา Regen II, Speed I, Resistance II, Strength I").withStyle(ChatFormatting.GRAY));
-        textConsumer.accept(Component.literal("• คลิกซ้าย (Passive คลื่นดาบพสุธาแนวตัด 2x1): ฟาดคลื่นพสุธา + Slow I + ระเบิดมาร์ก Shatter Mark!").withStyle(ChatFormatting.GREEN));
+        textConsumer.accept(Component.literal("• คลิกซ้าย (Passive คลื่นดาบแนวตัด 2x1): ปกติ=คลื่นพสุธา (Slow+Shatter) | Shift=คลื่นศิลาคริสตัล (Weakness+Glowing 3 วิ+กดร่วงพื้น)").withStyle(ChatFormatting.GREEN));
         textConsumer.accept(Component.literal("• คอมโบ 3 ฮิต (ค้อนธรณี): ฟันฮิตที่ 3 ทุบคลื่นดิน +3.5D AOE 3 บล็อก + แปะ Glowing 5 วิ (ต่อ Shatter Mark / Swap TP!)").withStyle(ChatFormatting.YELLOW));
         textConsumer.accept(Component.literal("• คอมโบ Shatter Mark: ใช้เขี้ยว/คลื่น/พุ่งชน/ธรณีพิโรธโดนศัตรูติด Glowing -> ระเบิดมาร์กโบนัส +5.0D + Slow III").withStyle(ChatFormatting.AQUA));
         textConsumer.accept(Component.literal(""));
