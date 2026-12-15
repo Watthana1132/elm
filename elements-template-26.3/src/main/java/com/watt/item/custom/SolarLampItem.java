@@ -10,6 +10,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.function.Consumer;
 
+import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
 import net.minecraft.ChatFormatting;
 import net.minecraft.core.BlockPos;
@@ -134,9 +135,71 @@ public class SolarLampItem extends Item {
     private record MeteorSlamState(double startY, double multiplier, long expireTick) {}
     private static final Map<UUID, MeteorSlamState> ACTIVE_METEOR_SLAMS = new HashMap<>();
 
+    // สกิล Passive คลิกซ้าย: คลื่นดาบไฟแนวตัด (กว้าง 2 บล็อก สูง 1 บล็อก)
+    private static final long SLASH_WAVE_COOLDOWN_TICKS = 10L;   // คูลดาวน์คลื่นฟาด 0.5 วิ
+    private static final float SLASH_WAVE_DAMAGE = 1.5f;         // ดาเมจคลื่นดาบ (ฮิตที่ 2)
+    private static final double SLASH_WAVE_SPEED = 1.35;         // ความเร็วคลื่น (บล็อก/tick)
+    private static final int SLASH_WAVE_MAX_TICKS = 10;          // ระยะเวลาคลื่น (~13.5 บล็อก)
+    private static final double SLASH_WAVE_HALF_WIDTH = 1.0;     // ครึ่งความกว้าง = 1.0 (รวมกว้าง 2 บล็อก)
+    private static final double SLASH_WAVE_HALF_HEIGHT = 0.5;    // ครึ่งความสูง = 0.5 (รวมสูง 1 บล็อก)
+    private static class ActiveSlashWave {
+        final UUID ownerId;
+        final ResourceKey<Level> dimension;
+        Vec3 pos;
+        final Vec3 forward;
+        final Vec3 right;
+        final double multiplier;
+        final long expireTick;
+        int ageTicks = 0;
+        final Set<UUID> hitTargets = new HashSet<>();
+
+        ActiveSlashWave(UUID ownerId, ResourceKey<Level> dimension, Vec3 startPos,
+                        Vec3 forward, Vec3 right, double multiplier, long expireTick) {
+            this.ownerId = ownerId;
+            this.dimension = dimension;
+            this.pos = startPos;
+            this.forward = forward;
+            this.right = right;
+            this.multiplier = multiplier;
+            this.expireTick = expireTick;
+        }
+    }
+    private static final List<ActiveSlashWave> ACTIVE_SLASH_WAVES = new ArrayList<>();
+    private static final Map<UUID, Long> SLASH_WAVE_COOLDOWN_UNTIL = new HashMap<>();
+    private static final Map<UUID, Boolean> WAS_SWINGING = new HashMap<>();
+
     public SolarLampItem(Properties properties) {
         super(properties);
         ServerTickEvents.END_SERVER_TICK.register(SolarLampItem::onServerTick);
+        ServerLifecycleEvents.SERVER_STOPPING.register(server -> ACTIVE_SLASH_WAVES.clear());
+    }
+
+    // ยิงคลื่นดาบไฟแนวตัด (Passive คลิกซ้าย)
+    private void tryFireSlashWave(ServerLevel level, Player player) {
+        if (player.isInWater()) {
+            return;
+        }
+        long now = level.getServer().getTickCount();
+        long cdUntil = SLASH_WAVE_COOLDOWN_UNTIL.getOrDefault(player.getUUID(), 0L);
+        if (cdUntil > now) {
+            return;
+        }
+        SLASH_WAVE_COOLDOWN_UNTIL.put(player.getUUID(), now + SLASH_WAVE_COOLDOWN_TICKS);
+
+        double multiplier = getPowerMultiplier(level, player);
+        Vec3 forward = player.getLookAngle().normalize();
+        Vec3 flatRight = new Vec3(-forward.z, 0.0, forward.x);
+        Vec3 right = flatRight.lengthSqr() > 1.0E-4 ? flatRight.normalize() : new Vec3(1.0, 0.0, 0.0);
+        Vec3 startPos = player.getEyePosition().subtract(0.0, 0.25, 0.0).add(forward.scale(1.0));
+
+        ACTIVE_SLASH_WAVES.add(new ActiveSlashWave(
+            player.getUUID(), level.dimension(), startPos, forward, right, multiplier, now + SLASH_WAVE_MAX_TICKS
+        ));
+
+        level.playSound(null, player.getX(), player.getY(), player.getZ(),
+            SoundEvents.PLAYER_ATTACK_SWEEP, SoundSource.PLAYERS, 0.9f, 1.25f);
+        level.playSound(null, player.getX(), player.getY(), player.getZ(),
+            SoundEvents.FIRECHARGE_USE, SoundSource.PLAYERS, 0.55f, 1.35f);
     }
 
     // ลบ Resistance III ทันทีเมื่อหยุดชาร์จ/ปล่อยสกิล
@@ -226,8 +289,13 @@ public class SolarLampItem extends Item {
     private static void onServerTick(MinecraftServer server) {
         long now = server.getTickCount();
 
-        if (now % 100L == 0L && !SOLAR_BURN_UNTIL.isEmpty()) {
-            SOLAR_BURN_UNTIL.entrySet().removeIf(entry -> entry.getValue() <= now);
+        if (now % 100L == 0L) {
+            if (!SOLAR_BURN_UNTIL.isEmpty()) {
+                SOLAR_BURN_UNTIL.entrySet().removeIf(entry -> entry.getValue() <= now);
+            }
+            if (!SLASH_WAVE_COOLDOWN_UNTIL.isEmpty()) {
+                SLASH_WAVE_COOLDOWN_UNTIL.entrySet().removeIf(entry -> entry.getValue() <= now);
+            }
         }
 
         // 1. คืน Magma Block จาก Lava Walker กลับเป็นลาวา
@@ -334,6 +402,75 @@ public class SolarLampItem extends Item {
             }
         }
 
+        // 3.5 อัปเดตคลื่นดาบไฟแนวตัด (Passive คลิกซ้าย — กว้าง 2 สูง 1 บล็อก)
+        if (!ACTIVE_SLASH_WAVES.isEmpty()) {
+            var waveIt = ACTIVE_SLASH_WAVES.iterator();
+            while (waveIt.hasNext()) {
+                ActiveSlashWave wave = waveIt.next();
+                ServerLevel level = server.getLevel(wave.dimension);
+                if (level == null || now > wave.expireTick) {
+                    waveIt.remove();
+                    continue;
+                }
+
+                ServerPlayer owner = server.getPlayerList().getPlayer(wave.ownerId);
+                if (wave.ageTicks > 0) {
+                    wave.pos = wave.pos.add(wave.forward.scale(SLASH_WAVE_SPEED));
+                }
+                wave.ageTicks++;
+
+                BlockPos centerBlock = BlockPos.containing(wave.pos.x, wave.pos.y, wave.pos.z);
+                if (!level.getBlockState(centerBlock).getCollisionShape(level, centerBlock).isEmpty()) {
+                    level.sendParticles(ParticleTypes.FLAME, wave.pos.x, wave.pos.y, wave.pos.z, 8, 0.3, 0.2, 0.3, 0.05);
+                    waveIt.remove();
+                    continue;
+                }
+
+                for (int i = -4; i <= 4; i++) {
+                    double t = i / 4.0;
+                    double sideOffset = t * SLASH_WAVE_HALF_WIDTH;
+                    double curveFwd = (1.0 - t * t) * 0.45;
+                    Vec3 pt = wave.pos.add(wave.right.scale(sideOffset)).add(wave.forward.scale(curveFwd));
+
+                    level.sendParticles(ParticleTypes.FLAME, pt.x, pt.y, pt.z, 2, 0.06, 0.22, 0.06, 0.02);
+                    if (Math.abs(i) <= 2) {
+                        level.sendParticles(ParticleTypes.SOUL_FIRE_FLAME, pt.x, pt.y, pt.z, 1, 0.04, 0.16, 0.04, 0.01);
+                    }
+                    if (Math.abs(i) == 4) {
+                        level.sendParticles(ParticleTypes.LAVA, pt.x, pt.y, pt.z, 1, 0.05, 0.12, 0.05, 0.02);
+                    }
+                }
+                if (wave.ageTicks % 2 == 1) {
+                    level.sendParticles(ParticleTypes.SWEEP_ATTACK, wave.pos.x, wave.pos.y, wave.pos.z, 1, 0.0, 0.0, 0.0, 0.0);
+                }
+
+                AABB searchBox = AABB.ofSize(wave.pos, 3.4, 2.2, 3.4);
+                List<LivingEntity> candidates = level.getEntitiesOfClass(
+                    LivingEntity.class, searchBox,
+                    e -> e != owner && e.isAlive() && !e.isSpectator() && !wave.hitTargets.contains(e.getUUID())
+                );
+                for (LivingEntity target : candidates) {
+                    Vec3 targetCenter = target.position().add(0.0, target.getBbHeight() * 0.5, 0.0);
+                    Vec3 rel = targetCenter.subtract(wave.pos);
+                    double sideDist = Math.abs(rel.dot(wave.right));
+                    double fwdDist = Math.abs(rel.dot(wave.forward));
+                    double yDist = Math.abs(rel.y);
+
+                    if (sideDist <= SLASH_WAVE_HALF_WIDTH + target.getBbWidth() * 0.5
+                        && yDist <= SLASH_WAVE_HALF_HEIGHT + target.getBbHeight() * 0.5
+                        && fwdDist <= SLASH_WAVE_SPEED + target.getBbWidth() * 0.5) {
+                        wave.hitTargets.add(target.getUUID());
+
+                        float dmg = (float) ((SLASH_WAVE_DAMAGE + (isSolarBurning(level, target) ? 1.5f : 0.0f)) * wave.multiplier);
+                        var src = owner != null ? level.damageSources().playerAttack(owner) : level.damageSources().magic();
+                        target.setInvulnerableTime(0);
+                        target.hurtServer(level, src, dmg);
+                        markSolarBurn(level, target, 3.0f);
+                    }
+                }
+            }
+        }
+
         // 4. ติดตามลูกไฟสุริยะจากคลิกขวา (Solar Orb) -> หางเพลิงเกลียว -> ระเบิด AOE 2.5 บล็อก
         if (!ACTIVE_SOLAR_ORBS.isEmpty()) {
             var orbIt = ACTIVE_SOLAR_ORBS.iterator();
@@ -387,6 +524,7 @@ public class SolarLampItem extends Item {
             return;
         }
 
+        tryFireSlashWave(serverLevel, player);
         double multiplier = getPowerMultiplier(serverLevel, player);
         int hitCount = HIT_COMBO_COUNT.getOrDefault(player.getUUID(), 0) + 1;
 
@@ -415,6 +553,7 @@ public class SolarLampItem extends Item {
         textConsumer.accept(Component.literal("✦ ธาตุไฟ (Fire Element)").withStyle(ChatFormatting.GOLD, ChatFormatting.BOLD));
         textConsumer.accept(Component.literal("• Passive ติดตัว: Fire Resistance + เดิน/ว่ายลาวาได้ (กด Shift เพื่อลงลาวา, ชาร์จได้ Resistance III)").withStyle(ChatFormatting.GRAY));
         textConsumer.accept(Component.literal("• Passive แสงอาทิตย์/แสงระดับ 7+/Nether/โดนไฟ: Regen II, Speed I").withStyle(ChatFormatting.GRAY));
+        textConsumer.accept(Component.literal("• คลิกซ้าย (Passive คลื่นดาบไฟแนวตัด 2x1): ฟาดคลื่นไฟทุกครั้งที่โจมตี + เผาเป้าหมาย (แรงขึ้นถ้าติดไฟ)").withStyle(ChatFormatting.GOLD));
         textConsumer.accept(Component.literal("• คอมโบ Solar Combustion: ฟันติดไฟ 3.5 วิ — ฮิตที่ 3 / ฟันศัตรูติดไฟ -> ระเบิดเพลิง +4.5D + AOE 2.5 บล็อก").withStyle(ChatFormatting.YELLOW));
         textConsumer.accept(Component.literal(""));
         textConsumer.accept(Component.literal("• คลิกขวา: ยิงลูกไฟสุริยะระเบิด 2.5 บล็อก 4.5D (+2.5D ถ้าติดไฟ) / ก้มเล็งพื้นเพื่อระเบิดดีดตัว").withStyle(ChatFormatting.RED));
@@ -519,6 +658,15 @@ public class SolarLampItem extends Item {
         }
 
         boolean isHolding = slot == EquipmentSlot.MAINHAND || slot == EquipmentSlot.OFFHAND;
+
+        // ตรวจจับการฟาดคลิกซ้ายกลางอากาศ (ปล่อยคลื่นดาบไฟแนวตัด)
+        if (slot == EquipmentSlot.MAINHAND) {
+            boolean swingingNow = player.isSwinging();
+            boolean wasSwinging = Boolean.TRUE.equals(WAS_SWINGING.put(player.getUUID(), swingingNow));
+            if (swingingNow && !wasSwinging && !player.isUsingItem() && !player.isSpectator()) {
+                tryFireSlashWave(level, player);
+            }
+        }
 
         // ดับเปลวไฟบนตัวทันทีทุก tick เพื่อไม่ให้ไฟขึ้นบังหน้าจอ
         if (player.isOnFire() || player.isInLava()) {

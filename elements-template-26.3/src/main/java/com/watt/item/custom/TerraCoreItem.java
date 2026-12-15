@@ -3,11 +3,14 @@ package com.watt.item.custom;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Set;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.function.Consumer;
 
+import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
 import net.minecraft.ChatFormatting;
 import net.minecraft.core.BlockPos;
@@ -17,6 +20,7 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.sounds.SoundEvents;
 import net.minecraft.sounds.SoundSource;
 import net.minecraft.world.InteractionHand;
@@ -82,13 +86,202 @@ public class TerraCoreItem extends Item {
     private record EarthquakeDropState(double startY, double multiplier, long expireTick) {}
     private static final Map<UUID, EarthquakeDropState> ACTIVE_EARTHQUAKE_DROPS = new HashMap<>();
 
+    // สกิล Passive คลิกซ้าย: คลื่นดาบพสุธาแนวตัด (กว้าง 2 บล็อก สูง 1 บล็อก)
+    private static final long SLASH_WAVE_COOLDOWN_TICKS = 10L;   // คูลดาวน์คลื่นฟาด 0.5 วิ
+    private static final float SLASH_WAVE_DAMAGE = 1.5f;         // ดาเมจคลื่นดาบ (ฮิตที่ 2)
+    private static final double SLASH_WAVE_SPEED = 1.35;         // ความเร็วคลื่น (บล็อก/tick)
+    private static final int SLASH_WAVE_MAX_TICKS = 10;          // ระยะเวลาคลื่น (~13.5 บล็อก)
+    private static final double SLASH_WAVE_HALF_WIDTH = 1.0;     // ครึ่งความกว้าง = 1.0 (รวมกว้าง 2 บล็อก)
+    private static final double SLASH_WAVE_HALF_HEIGHT = 0.5;    // ครึ่งความสูง = 0.5 (รวมสูง 1 บล็อก)
+    private static class ActiveSlashWave {
+        final UUID ownerId;
+        final ResourceKey<Level> dimension;
+        Vec3 pos;
+        final Vec3 forward;
+        final Vec3 right;
+        final double multiplier;
+        final long expireTick;
+        int ageTicks = 0;
+        final Set<UUID> hitTargets = new HashSet<>();
+
+        ActiveSlashWave(UUID ownerId, ResourceKey<Level> dimension, Vec3 startPos,
+                        Vec3 forward, Vec3 right, double multiplier, long expireTick) {
+            this.ownerId = ownerId;
+            this.dimension = dimension;
+            this.pos = startPos;
+            this.forward = forward;
+            this.right = right;
+            this.multiplier = multiplier;
+            this.expireTick = expireTick;
+        }
+    }
+    private static final List<ActiveSlashWave> ACTIVE_SLASH_WAVES = new ArrayList<>();
+    private static final Map<UUID, Long> SLASH_WAVE_COOLDOWN_UNTIL = new HashMap<>();
+    private static final Map<UUID, Boolean> WAS_SWINGING = new HashMap<>();
+
+    // ตัวนับคอมโบฟัน 3 ฮิต: ค้อนธรณี (Seismic Strike -> ทุบคลื่นดิน +3.5D AOE 3 บล็อก + แปะ Glowing 5 วิ)
+    private static final Map<UUID, Integer> HIT_COMBO_COUNT = new HashMap<>();
+
+    // เก็บบล็อกกำแพงหินชั่วคราวจากสกิล: ปราการศิลา (Stone Bastion) ละลายใน 4 วิ
+    private record TempStoneWall(ResourceKey<Level> dimension, List<BlockPos> blocks, long removeTick) {}
+    private static final List<TempStoneWall> TEMP_STONE_WALLS = new ArrayList<>();
+
     public TerraCoreItem(Properties properties) {
         super(properties);
         ServerTickEvents.END_SERVER_TICK.register(TerraCoreItem::onServerTick);
+        ServerLifecycleEvents.SERVER_STOPPING.register(server -> {
+            ACTIVE_SLASH_WAVES.clear();
+            for (TempStoneWall wall : TEMP_STONE_WALLS) {
+                ServerLevel lvl = server.getLevel(wall.dimension());
+                if (lvl != null) {
+                    for (BlockPos pos : wall.blocks()) {
+                        if (lvl.getBlockState(pos).is(Blocks.MOSSY_COBBLESTONE)) {
+                            lvl.setBlockAndUpdate(pos, Blocks.AIR.defaultBlockState());
+                        }
+                    }
+                }
+            }
+            TEMP_STONE_WALLS.clear();
+        });
+    }
+
+    // ยิงคลื่นดาบพสุธาแนวตัด (Passive คลิกซ้าย)
+    private static void tryFireSlashWave(ServerLevel level, Player player) {
+        long now = level.getServer().getTickCount();
+        long cdUntil = SLASH_WAVE_COOLDOWN_UNTIL.getOrDefault(player.getUUID(), 0L);
+        if (cdUntil > now) {
+            return;
+        }
+        SLASH_WAVE_COOLDOWN_UNTIL.put(player.getUUID(), now + SLASH_WAVE_COOLDOWN_TICKS);
+
+        double multiplier = player.onGround() ? 1.0 : 0.85;
+        Vec3 forward = player.getLookAngle().normalize();
+        Vec3 flatRight = new Vec3(-forward.z, 0.0, forward.x);
+        Vec3 right = flatRight.lengthSqr() > 1.0E-4 ? flatRight.normalize() : new Vec3(1.0, 0.0, 0.0);
+        Vec3 startPos = player.getEyePosition().subtract(0.0, 0.25, 0.0).add(forward.scale(1.0));
+
+        ACTIVE_SLASH_WAVES.add(new ActiveSlashWave(
+            player.getUUID(), level.dimension(), startPos, forward, right, multiplier, now + SLASH_WAVE_MAX_TICKS
+        ));
+
+        level.playSound(null, player.getX(), player.getY(), player.getZ(),
+            SoundEvents.PLAYER_ATTACK_SWEEP, SoundSource.PLAYERS, 0.9f, 1.15f);
+        level.playSound(null, player.getX(), player.getY(), player.getZ(),
+            SoundEvents.CREAKING_ATTACK, SoundSource.PLAYERS, 0.6f, 1.25f);
     }
 
     private static void onServerTick(MinecraftServer server) {
         long now = server.getTickCount();
+
+        if (now % 100L == 0L && !SLASH_WAVE_COOLDOWN_UNTIL.isEmpty()) {
+            SLASH_WAVE_COOLDOWN_UNTIL.entrySet().removeIf(entry -> entry.getValue() <= now);
+        }
+
+        // 0.5 อัปเดตคลื่นดาบพสุธาแนวตัด (Passive คลิกซ้าย — กว้าง 2 สูง 1 บล็อก)
+        if (!ACTIVE_SLASH_WAVES.isEmpty()) {
+            BlockParticleOption mossParticle = new BlockParticleOption(ParticleTypes.BLOCK, Blocks.MOSS_BLOCK.defaultBlockState());
+            var waveIt = ACTIVE_SLASH_WAVES.iterator();
+            while (waveIt.hasNext()) {
+                ActiveSlashWave wave = waveIt.next();
+                ServerLevel level = server.getLevel(wave.dimension);
+                if (level == null || now > wave.expireTick) {
+                    waveIt.remove();
+                    continue;
+                }
+
+                ServerPlayer owner = server.getPlayerList().getPlayer(wave.ownerId);
+                if (wave.ageTicks > 0) {
+                    wave.pos = wave.pos.add(wave.forward.scale(SLASH_WAVE_SPEED));
+                }
+                wave.ageTicks++;
+
+                BlockPos centerBlock = BlockPos.containing(wave.pos.x, wave.pos.y, wave.pos.z);
+                if (!level.getBlockState(centerBlock).getCollisionShape(level, centerBlock).isEmpty()) {
+                    level.sendParticles(mossParticle, wave.pos.x, wave.pos.y, wave.pos.z, 10, 0.3, 0.2, 0.3, 0.08);
+                    level.sendParticles(ParticleTypes.WHITE_ASH, wave.pos.x, wave.pos.y, wave.pos.z, 6, 0.25, 0.2, 0.25, 0.04);
+                    waveIt.remove();
+                    continue;
+                }
+
+                for (int i = -4; i <= 4; i++) {
+                    double tVal = i / 4.0;
+                    double sideOffset = tVal * SLASH_WAVE_HALF_WIDTH;
+                    double curveFwd = (1.0 - tVal * tVal) * 0.45;
+                    Vec3 pt = wave.pos.add(wave.right.scale(sideOffset)).add(wave.forward.scale(curveFwd));
+
+                    level.sendParticles(mossParticle, pt.x, pt.y, pt.z, 3, 0.06, 0.22, 0.06, 0.05);
+                    if (Math.abs(i) <= 2) {
+                        level.sendParticles(ParticleTypes.WHITE_ASH, pt.x, pt.y, pt.z, 2, 0.05, 0.16, 0.05, 0.02);
+                    }
+                    if (i == 0) {
+                        level.sendParticles(ParticleTypes.TOTEM_OF_UNDYING, pt.x, pt.y, pt.z, 1, 0.06, 0.14, 0.06, 0.03);
+                    }
+                }
+                if (wave.ageTicks % 2 == 1) {
+                    level.sendParticles(ParticleTypes.SWEEP_ATTACK, wave.pos.x, wave.pos.y, wave.pos.z, 1, 0.0, 0.0, 0.0, 0.0);
+                }
+
+                AABB searchBox = AABB.ofSize(wave.pos, 3.4, 2.2, 3.4);
+                List<LivingEntity> candidates = level.getEntitiesOfClass(
+                    LivingEntity.class, searchBox,
+                    e -> e != owner && e.isAlive() && !e.isSpectator() && !wave.hitTargets.contains(e.getUUID())
+                );
+                for (LivingEntity target : candidates) {
+                    Vec3 targetCenter = target.position().add(0.0, target.getBbHeight() * 0.5, 0.0);
+                    Vec3 rel = targetCenter.subtract(wave.pos);
+                    double sideDist = Math.abs(rel.dot(wave.right));
+                    double fwdDist = Math.abs(rel.dot(wave.forward));
+                    double yDist = Math.abs(rel.y);
+
+                    if (sideDist <= SLASH_WAVE_HALF_WIDTH + target.getBbWidth() * 0.5
+                        && yDist <= SLASH_WAVE_HALF_HEIGHT + target.getBbHeight() * 0.5
+                        && fwdDist <= SLASH_WAVE_SPEED + target.getBbWidth() * 0.5) {
+                        wave.hitTargets.add(target.getUUID());
+
+                        float dmg = (float) (SLASH_WAVE_DAMAGE * wave.multiplier);
+                        var src = owner != null ? level.damageSources().playerAttack(owner) : level.damageSources().magic();
+                        target.setInvulnerableTime(0);
+                        target.hurtServer(level, src, dmg);
+                        target.addEffect(new MobEffectInstance(MobEffects.SLOWNESS, 40, 0));
+                        if (owner != null) {
+                            triggerShatterMark(level, owner, target, wave.multiplier);
+                        }
+                    }
+                }
+            }
+        }
+
+        // 0.7 สลายกำแพงหินชั่วคราวจากสกิล: ปราการศิลา (Stone Bastion) เมื่อครบ 4 วิ
+        if (!TEMP_STONE_WALLS.isEmpty()) {
+            BlockParticleOption stoneParticle = new BlockParticleOption(ParticleTypes.BLOCK, Blocks.MOSSY_COBBLESTONE.defaultBlockState());
+            var wallIt = TEMP_STONE_WALLS.iterator();
+            while (wallIt.hasNext()) {
+                TempStoneWall wall = wallIt.next();
+                if (wall.removeTick() <= now) {
+                    ServerLevel targetLevel = server.getLevel(wall.dimension());
+                    if (targetLevel != null) {
+                        boolean playedSound = false;
+                        for (BlockPos pos : wall.blocks()) {
+                            if (targetLevel.getBlockState(pos).is(Blocks.MOSSY_COBBLESTONE)) {
+                                targetLevel.setBlockAndUpdate(pos, Blocks.AIR.defaultBlockState());
+                                targetLevel.sendParticles(stoneParticle,
+                                    pos.getX() + 0.5, pos.getY() + 0.5, pos.getZ() + 0.5,
+                                    5, 0.25, 0.25, 0.25, 0.06);
+                                targetLevel.sendParticles(ParticleTypes.WHITE_ASH,
+                                    pos.getX() + 0.5, pos.getY() + 0.5, pos.getZ() + 0.5,
+                                    3, 0.2, 0.2, 0.2, 0.03);
+                                if (!playedSound) {
+                                    targetLevel.playSound(null, pos.getX() + 0.5, pos.getY() + 0.5, pos.getZ() + 0.5,
+                                        SoundEvents.STONE_BREAK, SoundSource.BLOCKS, 0.9f, 0.9f);
+                                    playedSound = true;
+                                }
+                            }
+                        }
+                    }
+                    wallIt.remove();
+                }
+            }
+        }
 
         // 1. คิวฝุ่นขี้เถ้า Basalt Deltas ตอนเขี้ยวพุ่งขึ้นจากพื้น
         if (!PENDING_FANG_DUST.isEmpty()) {
@@ -199,18 +392,73 @@ public class TerraCoreItem extends Item {
         return true;
     }
 
+    @Override
+    public void hurtEnemy(ItemStack stack, LivingEntity target, LivingEntity attacker) {
+        super.hurtEnemy(stack, target, attacker);
+        if (!(attacker instanceof Player player) || !(attacker.level() instanceof ServerLevel serverLevel)) {
+            return;
+        }
+        tryFireSlashWave(serverLevel, player);
+
+        // คอมโบฟัน 3 ฮิต: ค้อนธรณี (Seismic Strike -> +3.5D AOE 3 บล็อก + แปะ Glowing 5 วิ เปิดคอมโบ Shatter Mark / Swap TP)
+        double multiplier = player.onGround() ? 1.0 : 0.85;
+        int hitCount = HIT_COMBO_COUNT.getOrDefault(player.getUUID(), 0) + 1;
+        BlockParticleOption mossParticle = new BlockParticleOption(ParticleTypes.BLOCK, Blocks.MOSS_BLOCK.defaultBlockState());
+
+        if (hitCount >= 3) {
+            HIT_COMBO_COUNT.put(player.getUUID(), 0);
+            float seismicDamage = (float) (3.5 * multiplier);
+            double aoeRadius = 3.0 * multiplier;
+
+            AABB aoeBox = target.getBoundingBox().inflate(aoeRadius);
+            List<LivingEntity> victims = serverLevel.getEntitiesOfClass(
+                LivingEntity.class, aoeBox,
+                e -> e != player && e.isAlive() && !e.isSpectator() && e.distanceTo(target) <= aoeRadius
+            );
+            for (LivingEntity victim : victims) {
+                victim.hurtServer(serverLevel, serverLevel.damageSources().playerAttack(player), seismicDamage);
+                victim.addEffect(new MobEffectInstance(MobEffects.GLOWING, 100, 0)); // Glowing 5 วิ
+                victim.addEffect(new MobEffectInstance(MobEffects.SLOWNESS, 40, 0));
+            }
+            if (!victims.contains(target) && target.isAlive()) {
+                target.hurtServer(serverLevel, serverLevel.damageSources().playerAttack(player), seismicDamage);
+                target.addEffect(new MobEffectInstance(MobEffects.GLOWING, 100, 0));
+                target.addEffect(new MobEffectInstance(MobEffects.SLOWNESS, 40, 0));
+            }
+
+            double tx = target.getX();
+            double ty = target.getY() + 0.5;
+            double tz = target.getZ();
+            serverLevel.sendParticles(ParticleTypes.EXPLOSION, tx, ty + 0.3, tz, 1, 0.2, 0.2, 0.2, 0.0);
+            serverLevel.sendParticles(mossParticle, tx, ty, tz, 28, 0.9, 0.35, 0.9, 0.14);
+            serverLevel.sendParticles(ParticleTypes.WHITE_ASH, tx, ty + 0.3, tz, 18, 0.8, 0.4, 0.8, 0.06);
+            serverLevel.sendParticles(ParticleTypes.TOTEM_OF_UNDYING, tx, ty + 0.5, tz, 14, 0.6, 0.5, 0.6, 0.18);
+            serverLevel.playSound(null, tx, ty, tz, SoundEvents.MACE_SMASH_GROUND_HEAVY, SoundSource.PLAYERS, 1.0f, 1.05f);
+            serverLevel.playSound(null, tx, ty, tz, SoundEvents.ANVIL_LAND, SoundSource.PLAYERS, 0.7f, 0.8f);
+        } else {
+            HIT_COMBO_COUNT.put(player.getUUID(), hitCount);
+            serverLevel.sendParticles(mossParticle, target.getX(), target.getY() + 0.8, target.getZ(), 8, 0.3, 0.3, 0.3, 0.06);
+            serverLevel.playSound(null, target.getX(), target.getY(), target.getZ(),
+                SoundEvents.CREAKING_ATTACK, SoundSource.PLAYERS, 0.45f, 1.0f + hitCount * 0.15f);
+        }
+    }
+
     @SuppressWarnings("deprecation")
     @Override
     public void appendHoverText(ItemStack stack, TooltipContext context, TooltipDisplay displayComponent, Consumer<Component> textConsumer, TooltipFlag flag) {
         textConsumer.accept(Component.literal("✦ ธาตุดิน (Earth Element)").withStyle(ChatFormatting.DARK_GREEN, ChatFormatting.BOLD));
         textConsumer.accept(Component.literal("• Passive: ตีนเหยียบบนพสุธา Regen II, Speed I, Resistance II, Strength I").withStyle(ChatFormatting.GRAY));
-        textConsumer.accept(Component.literal("• คอมโบ Shatter Mark: ใช้เขี้ยว/ธรณีพิโรธโดนศัตรูติด Glowing -> ระเบิดมาร์กโบนัส +5.0D + Slow III").withStyle(ChatFormatting.AQUA));
+        textConsumer.accept(Component.literal("• คลิกซ้าย (Passive คลื่นดาบพสุธาแนวตัด 2x1): ฟาดคลื่นพสุธา + Slow I + ระเบิดมาร์ก Shatter Mark!").withStyle(ChatFormatting.GREEN));
+        textConsumer.accept(Component.literal("• คอมโบ 3 ฮิต (ค้อนธรณี): ฟันฮิตที่ 3 ทุบคลื่นดิน +3.5D AOE 3 บล็อก + แปะ Glowing 5 วิ (ต่อ Shatter Mark / Swap TP!)").withStyle(ChatFormatting.YELLOW));
+        textConsumer.accept(Component.literal("• คอมโบ Shatter Mark: ใช้เขี้ยว/คลื่น/พุ่งชน/ธรณีพิโรธโดนศัตรูติด Glowing -> ระเบิดมาร์กโบนัส +5.0D + Slow III").withStyle(ChatFormatting.AQUA));
         textConsumer.accept(Component.literal(""));
         textConsumer.accept(Component.literal("• คลิกขวา (บนพื้น): เสกอสูรธรณีรอบตัว 8 บล็อก + Slow I & Weakness II").withStyle(ChatFormatting.GREEN));
+        textConsumer.accept(Component.literal("• วิ่ง + คลิกขวา (ไม่ย่อ, สูง < 3 บล็อก): พสุธาพุ่งชน 4.5D + Slow II + ทิ้งแนวเขี้ยว + ระเบิด Shatter Mark (CD 1.75 วิ)").withStyle(ChatFormatting.GOLD));
         textConsumer.accept(Component.literal("• คลิกขวา + ก้มหน้าลงพื้น: ระเบิดพสุธาดีดตัว + คลื่นวงแหวนคมเขี้ยวรอบจุดดีด (1-2 บล็อก) ต่อคอมโบธรณีพิโรธได้ทันที").withStyle(ChatFormatting.YELLOW));
         textConsumer.accept(Component.literal("• คลิกขวา (กลางอากาศ): ธรณีพิโรธ ดิ่งกระแทกพื้นเด้งศัตรู 6 บล็อก + เขี้ยว 2 ชั้น (CD 1.25 วิ)").withStyle(ChatFormatting.DARK_GREEN));
         textConsumer.accept(Component.literal("• คลิกขวา + Aim (เป้าหมายติด Glowing): สลับตำแหน่ง (30 บล็อก)").withStyle(ChatFormatting.AQUA));
-        textConsumer.accept(Component.literal("• คลิกขวาค้าง (1.5 วิ): ติดสัญลักษณ์ Glowing ทุกตัวในระยะ 15 บล็อก").withStyle(ChatFormatting.GREEN));
+        textConsumer.accept(Component.literal("• คลิกขวาค้าง (1.5 วิ): แรงโน้มถ่วงพสุธา ติด Glowing 15 บล็อก + ดึงม็อบกลางอากาศร่วงกระแทกพื้น +4.0D").withStyle(ChatFormatting.GREEN));
+        textConsumer.accept(Component.literal("• ย่อ + ก้มหน้า (≥ 45°) + คลิกขวา: ปราการศิลา เสกกำแพงหินล้อมตัว 4 วิ + เกราะทอง Absorption II + ผลักศัตรู (CD 4 วิ)").withStyle(ChatFormatting.DARK_GREEN));
         textConsumer.accept(Component.literal("• ย่อ + คลิกขวาปล่อยไว: คลื่นวงแหวนคมเขี้ยวแบบหยดน้ำ (แผ่รอบตัว 1-6 บล็อก วงละ 4.0D)").withStyle(ChatFormatting.YELLOW));
         textConsumer.accept(Component.literal("• ย่อ + คลิกขวาค้าง (0.6-4 วิ): อสูรแปดทิศ (1 / 4 / 8 ทิศ) + ซ้ำด้วยคลื่นหยดน้ำคมเขี้ยว (ความถี่เพิ่มตามระดับทิศ)").withStyle(ChatFormatting.GOLD));
         textConsumer.accept(Component.literal("⚠ จงยืนหยัด หนักแน่น").withStyle(ChatFormatting.DARK_GRAY, ChatFormatting.ITALIC));
@@ -307,6 +555,15 @@ public class TerraCoreItem extends Item {
 
         boolean isHolding = slot == EquipmentSlot.MAINHAND || slot == EquipmentSlot.OFFHAND;
 
+        // ตรวจจับการฟาดคลิกซ้ายกลางอากาศ (ปล่อยคลื่นดาบพสุธาแนวตัด)
+        if (slot == EquipmentSlot.MAINHAND) {
+            boolean swingingNow = player.isSwinging();
+            boolean wasSwinging = Boolean.TRUE.equals(WAS_SWINGING.put(player.getUUID(), swingingNow));
+            if (swingingNow && !wasSwinging && !player.isUsingItem() && !player.isSpectator()) {
+                tryFireSlashWave(level, player);
+            }
+        }
+
         // ตรวจจับการตกกระทบพื้นของสกิล: ธรณีพิโรธ (Earthquake Drop)
         EarthquakeDropState drop = ACTIVE_EARTHQUAKE_DROPS.get(player.getUUID());
         if (drop != null) {
@@ -356,6 +613,17 @@ public class TerraCoreItem extends Item {
     // ==========================================
     @Override
     public InteractionResult use(Level level, Player player, InteractionHand hand) {
+        ItemStack stack = player.getItemInHand(hand);
+        double multiplier = player.onGround() ? 1.0 : 0.85;
+
+        // สกิลใหม่: ย่อ + ก้มหน้า (>= 45°) + คลิกขวา -> ปราการศิลา (Stone Bastion)
+        if (player.isShiftKeyDown() && player.getXRot() >= 45.0F) {
+            if (level instanceof ServerLevel serverLevel) {
+                castStoneBastion(serverLevel, player, stack, multiplier);
+            }
+            return InteractionResult.SUCCESS;
+        }
+
         Map<UUID, Long> lockMap = level.isClientSide() ? HOLD_LOCK_CLIENT : HOLD_LOCK_SERVER;
         long now = level.getGameTime();
         Long lastTick = lockMap.get(player.getUUID());
@@ -364,7 +632,19 @@ public class TerraCoreItem extends Item {
             return InteractionResult.PASS;
         }
 
-        double multiplier = player.onGround() ? 1.0 : 0.85;
+        // สกิลใหม่: วิ่ง + คลิกขวา (ไม่ย่อ, ไม่ก้มพื้น) -> สูง < 3 บล็อก: พสุธาพุ่งชน (Tectonic Ram) | สูง >= 3 บล็อก: ธรณีพิโรธ
+        if (player.isSprinting() && !player.isShiftKeyDown() && !(player.getXRot() >= 35.0F)) {
+            boolean highInAir = isHighAboveGround(level, player, 3.0);
+            if (level instanceof ServerLevel serverLevel) {
+                if (highInAir) {
+                    startEarthquakeDrop(serverLevel, player, stack, multiplier);
+                } else {
+                    castTectonicRam(serverLevel, player, stack, multiplier);
+                }
+            }
+            lockMap.put(player.getUUID(), now);
+            return InteractionResult.SUCCESS;
+        }
 
         // อยู่กลางอากาศ หรือ ก้มหน้าลงพื้นเพื่อระเบิดดีดตัว -> อนุญาตให้กดใช้ได้ทันทีไม่ต้องรอศัตรูใกล้ตัว
         if (!player.isShiftKeyDown() && player.onGround()) {
@@ -786,16 +1066,178 @@ public class TerraCoreItem extends Item {
         serverLevel.playSound(null, player.getX(), player.getY(), player.getZ(),
             SoundEvents.RESPAWN_ANCHOR_DEPLETE, SoundSource.PLAYERS, 1.2f, 1.0f);
 
+        BlockParticleOption mossParticle = new BlockParticleOption(ParticleTypes.BLOCK, Blocks.MOSS_BLOCK.defaultBlockState());
+        boolean slammedAny = false;
         for (LivingEntity target : targets) {
             target.addEffect(new MobEffectInstance(MobEffects.GLOWING, glowDuration, 0));
             target.addEffect(new MobEffectInstance(MobEffects.SLOWNESS, 60, 0));
 
-            serverLevel.sendParticles(ParticleTypes.SMALL_FLAME,
-                target.getX(), target.getY() + target.getBbHeight() / 2.0, target.getZ(),
-                12, 0.4, 0.5, 0.4, 0.05);
+            // แรงโน้มถ่วงพสุธา (Gravity Bind): ดึงม็อบที่ลอยอยู่กลางอากาศร่วงกระแทกพื้น!
+            if (!target.onGround()) {
+                slammedAny = true;
+                Vec3 vel = target.getDeltaMovement();
+                target.setDeltaMovement(vel.x * 0.2, -1.6, vel.z * 0.2);
+                target.syncVelocity = true;
+                target.hurtServer(serverLevel, serverLevel.damageSources().playerAttack(player), (float) (4.0 * multiplier));
+                target.addEffect(new MobEffectInstance(MobEffects.SLOWNESS, 60, 1));
+                serverLevel.sendParticles(ParticleTypes.EXPLOSION, target.getX(), target.getY() + 0.5, target.getZ(), 1, 0.2, 0.2, 0.2, 0.0);
+                serverLevel.sendParticles(mossParticle, target.getX(), target.getY() + 0.6, target.getZ(), 18, 0.4, 0.5, 0.4, 0.12);
+                serverLevel.sendParticles(ParticleTypes.WHITE_ASH, target.getX(), target.getY() + 0.7, target.getZ(), 14, 0.35, 0.5, 0.35, 0.05);
+            } else {
+                serverLevel.sendParticles(ParticleTypes.SMALL_FLAME,
+                    target.getX(), target.getY() + target.getBbHeight() / 2.0, target.getZ(),
+                    12, 0.4, 0.5, 0.4, 0.05);
+            }
+        }
+        if (slammedAny) {
+            serverLevel.playSound(null, player.getX(), player.getY(), player.getZ(),
+                SoundEvents.MACE_SMASH_GROUND_HEAVY, SoundSource.PLAYERS, 1.1f, 0.9f);
         }
 
         return true;
+    }
+
+    // ==================== สกิลใหม่: วิ่ง + คลิกขวา (สูง < 3 บล็อก) -> พสุธาพุ่งชน (Tectonic Ram) ====================
+    private boolean castTectonicRam(ServerLevel serverLevel, Player player, ItemStack stack, double multiplier) {
+        Vec3 look = player.getLookAngle();
+        Vec3 horizLook = new Vec3(look.x, 0.0, look.z);
+        horizLook = horizLook.lengthSqr() > 1.0E-4 ? horizLook.normalize() : new Vec3(0, 0, 1);
+
+        Vec3 startPos = player.position().add(0.0, 0.85, 0.0);
+        Vec3 rightVec = new Vec3(-horizLook.z, 0.0, horizLook.x);
+        float damage = (float) (4.5 * multiplier);
+        double ramLength = 5.0 * multiplier;
+        long baseTick = serverLevel.getServer().getTickCount();
+        Set<LivingEntity> hitTargets = new HashSet<>();
+
+        BlockParticleOption mossParticle = new BlockParticleOption(ParticleTypes.BLOCK, Blocks.MOSS_BLOCK.defaultBlockState());
+        BlockParticleOption stoneParticle = new BlockParticleOption(ParticleTypes.BLOCK, Blocks.MOSSY_COBBLESTONE.defaultBlockState());
+
+        for (double d = 0.5; d <= ramLength; d += 0.5) {
+            Vec3 pt = startPos.add(horizLook.scale(d));
+            Vec3 p1 = pt.add(rightVec.scale(0.75));
+            Vec3 p2 = pt.subtract(rightVec.scale(0.75));
+
+            serverLevel.sendParticles(mossParticle, p1.x, p1.y - 0.2, p1.z, 5, 0.18, 0.2, 0.18, 0.08);
+            serverLevel.sendParticles(stoneParticle, p2.x, p2.y - 0.2, p2.z, 4, 0.18, 0.2, 0.18, 0.08);
+            serverLevel.sendParticles(ParticleTypes.WHITE_ASH, pt.x, pt.y, pt.z, 3, 0.2, 0.2, 0.2, 0.04);
+
+            if (Math.abs(d - 2.0) < 0.01 || Math.abs(d - 4.0) < 0.01) {
+                double fy = findGroundY(serverLevel, pt.x, player.getY(), pt.z);
+                serverLevel.addFreshEntity(new EvokerFangs(serverLevel, pt.x, fy, pt.z, (float) Math.atan2(horizLook.z, horizLook.x), 2, player));
+                PENDING_FANG_DUST.add(new PendingFangDust(serverLevel.dimension(), pt.x, fy, pt.z, baseTick + 2));
+            }
+
+            AABB hitBox = new AABB(pt.x - 1.45, pt.y - 1.0, pt.z - 1.45, pt.x + 1.45, pt.y + 1.3, pt.z + 1.45);
+            for (LivingEntity target : serverLevel.getEntitiesOfClass(LivingEntity.class, hitBox, e -> e != player && e.isAlive())) {
+                if (hitTargets.add(target)) {
+                    target.hurtServer(serverLevel, serverLevel.damageSources().playerAttack(player), damage);
+                    target.addEffect(new MobEffectInstance(MobEffects.SLOWNESS, 50, 1));
+                    triggerShatterMark(serverLevel, player, target, multiplier);
+                    target.setDeltaMovement(horizLook.x * 1.05 * multiplier, 0.52, horizLook.z * 1.05 * multiplier);
+                    target.syncVelocity = true;
+                }
+            }
+        }
+
+        player.setDeltaMovement(horizLook.x * 1.55 * multiplier, 0.22, horizLook.z * 1.55 * multiplier);
+        player.syncVelocity = true;
+        player.resetFallDistance();
+        player.addEffect(new MobEffectInstance(MobEffects.RESISTANCE, 15, 2, true, false, true));
+
+        serverLevel.playSound(null, player.getX(), player.getY(), player.getZ(),
+            SoundEvents.MACE_SMASH_GROUND_HEAVY, SoundSource.PLAYERS, 1.05f, 0.9f);
+        serverLevel.playSound(null, player.getX(), player.getY(), player.getZ(),
+            SoundEvents.CREAKING_ATTACK, SoundSource.PLAYERS, 1.1f, 0.85f);
+        serverLevel.playSound(null, player.getX(), player.getY(), player.getZ(),
+            SoundEvents.BREEZE_WIND_CHARGE_BURST.value(), SoundSource.PLAYERS, 0.9f, 0.85f);
+
+        player.getCooldowns().addCooldown(stack, 35); // CD 1.75 วิ
+        return true;
+    }
+
+    // ==================== สกิลใหม่: ย่อ + ก้มหน้า (>= 45°) + คลิกขวา -> ปราการศิลา (Stone Bastion) ====================
+    private boolean castStoneBastion(ServerLevel serverLevel, Player player, ItemStack stack, double multiplier) {
+        BlockPos center = player.blockPosition();
+        List<BlockPos> placedBlocks = new ArrayList<>();
+
+        // เสกวงแหวนกำแพงหินตะไคร่สูง 2 บล็อก รัศมี 2 บล็อกรอบตัว (สลายใน 4 วิ)
+        for (int dx = -2; dx <= 2; dx++) {
+            for (int dz = -2; dz <= 2; dz++) {
+                int distSq = dx * dx + dz * dz;
+                if (distSq >= 4 && distSq <= 5) {
+                    for (int dy = 0; dy <= 1; dy++) {
+                        BlockPos wallPos = center.offset(dx, dy, dz);
+                        if (serverLevel.getBlockState(wallPos).canBeReplaced()) {
+                            serverLevel.setBlockAndUpdate(wallPos, Blocks.MOSSY_COBBLESTONE.defaultBlockState());
+                            placedBlocks.add(wallPos.immutable());
+                        }
+                    }
+                }
+            }
+        }
+
+        if (!placedBlocks.isEmpty()) {
+            TEMP_STONE_WALLS.add(new TempStoneWall(
+                serverLevel.dimension(), placedBlocks,
+                (long) serverLevel.getServer().getTickCount() + 80L
+            ));
+        }
+
+        // เกราะทอง Absorption II (4 หัวใจ) + Resistance III
+        player.addEffect(new MobEffectInstance(MobEffects.ABSORPTION, 80, 1, true, false, true));
+        player.addEffect(new MobEffectInstance(MobEffects.RESISTANCE, 60, 2, true, false, true));
+
+        // ผลักศัตรูประชิดรอบ 4.5 บล็อกออก + ดาเมจ 3.5D + Shatter Mark
+        double radius = 4.5 * multiplier;
+        float damage = (float) (3.5 * multiplier);
+        AABB pushArea = player.getBoundingBox().inflate(radius);
+        for (LivingEntity target : serverLevel.getEntitiesOfClass(LivingEntity.class, pushArea,
+            e -> e != player && e.isAlive() && e.distanceTo(player) <= radius)) {
+            target.hurtServer(serverLevel, serverLevel.damageSources().playerAttack(player), damage);
+            target.addEffect(new MobEffectInstance(MobEffects.SLOWNESS, 40, 1));
+            triggerShatterMark(serverLevel, player, target, multiplier);
+
+            Vec3 away = new Vec3(target.getX() - player.getX(), 0.0, target.getZ() - player.getZ());
+            Vec3 dir = away.lengthSqr() > 0.001 ? away.normalize() : player.getLookAngle();
+            target.setDeltaMovement(dir.x * 1.2 * multiplier, 0.4, dir.z * 1.2 * multiplier);
+            target.syncVelocity = true;
+        }
+
+        BlockParticleOption mossParticle = new BlockParticleOption(ParticleTypes.BLOCK, Blocks.MOSS_BLOCK.defaultBlockState());
+        BlockParticleOption stoneParticle = new BlockParticleOption(ParticleTypes.BLOCK, Blocks.MOSSY_COBBLESTONE.defaultBlockState());
+        serverLevel.sendParticles(mossParticle, player.getX(), player.getY() + 0.8, player.getZ(), 36, 1.8, 0.6, 1.8, 0.12);
+        serverLevel.sendParticles(stoneParticle, player.getX(), player.getY() + 0.8, player.getZ(), 30, 1.8, 0.6, 1.8, 0.12);
+        serverLevel.sendParticles(ParticleTypes.WHITE_ASH, player.getX(), player.getY() + 1.0, player.getZ(), 24, 1.5, 0.7, 1.5, 0.06);
+        serverLevel.sendParticles(ParticleTypes.TOTEM_OF_UNDYING, player.getX(), player.getY() + 1.1, player.getZ(), 24, 1.2, 0.7, 1.2, 0.25);
+
+        serverLevel.playSound(null, player.getX(), player.getY(), player.getZ(),
+            SoundEvents.STONE_PLACE, SoundSource.PLAYERS, 1.35f, 0.8f);
+        serverLevel.playSound(null, player.getX(), player.getY(), player.getZ(),
+            SoundEvents.ANVIL_LAND, SoundSource.PLAYERS, 0.85f, 0.75f);
+        serverLevel.playSound(null, player.getX(), player.getY(), player.getZ(),
+            SoundEvents.CREAKING_ATTACK, SoundSource.PLAYERS, 1.0f, 0.9f);
+
+        player.getCooldowns().addCooldown(stack, 80); // CD 4 วิ
+        return true;
+    }
+
+    private boolean isHighAboveGround(Level level, Player player, double minHeight) {
+        if (player.onGround()) {
+            return false;
+        }
+        Vec3 start = player.position();
+        Vec3 end = start.add(0.0, -minHeight, 0.0);
+        BlockHitResult hit = level.clip(new ClipContext(
+            start, end,
+            ClipContext.Block.COLLIDER,
+            ClipContext.Fluid.NONE,
+            player
+        ));
+        if (hit.getType() == HitResult.Type.MISS) {
+            return true;
+        }
+        return (start.y - hit.getLocation().y) >= minHeight;
     }
 
     // ==================== สกิล 2: คลิกขวา + Aim (ไม่ต้องกด Shift) TP สลับกับตัวที่ติด Glowing ====================

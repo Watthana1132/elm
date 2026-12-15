@@ -11,6 +11,7 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
 
+import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
 import net.minecraft.ChatFormatting;
 import net.minecraft.core.BlockPos;
@@ -107,9 +108,81 @@ public class OceanHeartItem extends Item {
     }
     private static final List<ActiveMaelstrom> ACTIVE_MAELSTROMS = new ArrayList<>();
 
+    // สกิล Passive คลิกซ้าย: คลื่นดาบวารี/น้ำแข็งแนวตัด (กว้าง 2 บล็อก สูง 1 บล็อก — ปกติ=น้ำ | Shift=น้ำแข็ง)
+    private static final long SLASH_WAVE_COOLDOWN_TICKS = 10L;   // คูลดาวน์คลื่นฟาด 0.5 วิ
+    private static final float SLASH_WAVE_DAMAGE = 1.5f;         // ดาเมจคลื่นดาบ (ฮิตที่ 2)
+    private static final double SLASH_WAVE_SPEED = 1.35;         // ความเร็วคลื่น (บล็อก/tick)
+    private static final int SLASH_WAVE_MAX_TICKS = 10;          // ระยะเวลาคลื่น (~13.5 บล็อก)
+    private static final double SLASH_WAVE_HALF_WIDTH = 1.0;     // ครึ่งความกว้าง = 1.0 (รวมกว้าง 2 บล็อก)
+    private static final double SLASH_WAVE_HALF_HEIGHT = 0.5;    // ครึ่งความสูง = 0.5 (รวมสูง 1 บล็อก)
+    private static class ActiveSlashWave {
+        final UUID ownerId;
+        final ResourceKey<Level> dimension;
+        Vec3 pos;
+        final Vec3 forward;
+        final Vec3 right;
+        final boolean iceMode;
+        final double multiplier;
+        final long expireTick;
+        int ageTicks = 0;
+        final Set<UUID> hitTargets = new HashSet<>();
+
+        ActiveSlashWave(UUID ownerId, ResourceKey<Level> dimension, Vec3 startPos,
+                        Vec3 forward, Vec3 right, boolean iceMode, double multiplier, long expireTick) {
+            this.ownerId = ownerId;
+            this.dimension = dimension;
+            this.pos = startPos;
+            this.forward = forward;
+            this.right = right;
+            this.iceMode = iceMode;
+            this.multiplier = multiplier;
+            this.expireTick = expireTick;
+        }
+    }
+    private static final List<ActiveSlashWave> ACTIVE_SLASH_WAVES = new ArrayList<>();
+    private static final Map<UUID, Long> SLASH_WAVE_COOLDOWN_UNTIL = new HashMap<>();
+    private static final Map<UUID, Boolean> WAS_SWINGING = new HashMap<>();
+    private static final Map<UUID, Long> CHILLED_PARTICLE_UNTIL = new HashMap<>();
+
     public OceanHeartItem(Properties properties) {
         super(properties);
         ServerTickEvents.END_SERVER_TICK.register(OceanHeartItem::onServerTick);
+        ServerLifecycleEvents.SERVER_STOPPING.register(server -> ACTIVE_SLASH_WAVES.clear());
+    }
+
+    // ยิงคลื่นดาบวารี/น้ำแข็งแนวตัด (Passive คลิกซ้าย: ปกติ=คลื่นน้ำ | Shift=คลื่นน้ำแข็ง)
+    private static void tryFireSlashWave(ServerLevel level, Player player) {
+        long now = level.getServer().getTickCount();
+        long cdUntil = SLASH_WAVE_COOLDOWN_UNTIL.getOrDefault(player.getUUID(), 0L);
+        if (cdUntil > now) {
+            return;
+        }
+        SLASH_WAVE_COOLDOWN_UNTIL.put(player.getUUID(), now + SLASH_WAVE_COOLDOWN_TICKS);
+
+        boolean iceMode = player.isShiftKeyDown();
+        boolean isWet = player.isInWater() || player.isInWaterOrRain();
+        double multiplier = isWet ? 1.0 : 0.85;
+
+        Vec3 forward = player.getLookAngle().normalize();
+        Vec3 flatRight = new Vec3(-forward.z, 0.0, forward.x);
+        Vec3 right = flatRight.lengthSqr() > 1.0E-4 ? flatRight.normalize() : new Vec3(1.0, 0.0, 0.0);
+        Vec3 startPos = player.getEyePosition().subtract(0.0, 0.25, 0.0).add(forward.scale(1.0));
+
+        ACTIVE_SLASH_WAVES.add(new ActiveSlashWave(
+            player.getUUID(), level.dimension(), startPos, forward, right, iceMode, multiplier, now + SLASH_WAVE_MAX_TICKS
+        ));
+
+        level.playSound(null, player.getX(), player.getY(), player.getZ(),
+            SoundEvents.PLAYER_ATTACK_SWEEP, SoundSource.PLAYERS, 0.9f, 1.25f);
+        if (iceMode) {
+            level.playSound(null, player.getX(), player.getY(), player.getZ(),
+                SoundEvents.PLAYER_HURT_FREEZE, SoundSource.PLAYERS, 0.75f, 1.35f);
+            level.playSound(null, player.getX(), player.getY(), player.getZ(),
+                SoundEvents.GLASS_BREAK, SoundSource.PLAYERS, 0.45f, 1.6f);
+        } else {
+            level.playSound(null, player.getX(), player.getY(), player.getZ(),
+                SoundEvents.PLAYER_SPLASH, SoundSource.PLAYERS, 0.7f, 1.3f);
+        }
     }
 
     // ลบ Resistance III ทันทีเมื่อหยุดชาร์จ/ปล่อยสกิล
@@ -153,6 +226,136 @@ public class OceanHeartItem extends Item {
 
     private static void onServerTick(MinecraftServer server) {
         long now = server.getTickCount();
+
+        if (now % 100L == 0L && !SLASH_WAVE_COOLDOWN_UNTIL.isEmpty()) {
+            SLASH_WAVE_COOLDOWN_UNTIL.entrySet().removeIf(entry -> entry.getValue() <= now);
+        }
+
+        // 0.5 อัปเดตคลื่นดาบวารี/น้ำแข็งแนวตัด (Passive คลิกซ้าย — กว้าง 2 สูง 1 บล็อก)
+        if (!ACTIVE_SLASH_WAVES.isEmpty()) {
+            var waveIt = ACTIVE_SLASH_WAVES.iterator();
+            while (waveIt.hasNext()) {
+                ActiveSlashWave wave = waveIt.next();
+                ServerLevel level = server.getLevel(wave.dimension);
+                if (level == null || now > wave.expireTick) {
+                    waveIt.remove();
+                    continue;
+                }
+
+                ServerPlayer owner = server.getPlayerList().getPlayer(wave.ownerId);
+                if (wave.ageTicks > 0) {
+                    wave.pos = wave.pos.add(wave.forward.scale(SLASH_WAVE_SPEED));
+                }
+                wave.ageTicks++;
+
+                BlockPos centerBlock = BlockPos.containing(wave.pos.x, wave.pos.y, wave.pos.z);
+                if (!level.getBlockState(centerBlock).getCollisionShape(level, centerBlock).isEmpty()) {
+                    if (wave.iceMode) {
+                        level.sendParticles(ParticleTypes.SNOWFLAKE, wave.pos.x, wave.pos.y, wave.pos.z, 12, 0.35, 0.25, 0.35, 0.06);
+                        level.sendParticles(ParticleTypes.GLOW, wave.pos.x, wave.pos.y, wave.pos.z, 6, 0.25, 0.2, 0.25, 0.04);
+                    } else {
+                        level.sendParticles(ParticleTypes.SPLASH, wave.pos.x, wave.pos.y, wave.pos.z, 10, 0.3, 0.2, 0.3, 0.08);
+                    }
+                    waveIt.remove();
+                    continue;
+                }
+
+                for (int i = -4; i <= 4; i++) {
+                    double t = i / 4.0;
+                    double sideOffset = t * SLASH_WAVE_HALF_WIDTH;
+                    double curveFwd = (1.0 - t * t) * 0.45;
+                    Vec3 pt = wave.pos.add(wave.right.scale(sideOffset)).add(wave.forward.scale(curveFwd));
+
+                    if (wave.iceMode) {
+                        level.sendParticles(ParticleTypes.SNOWFLAKE, pt.x, pt.y, pt.z, 3, 0.06, 0.22, 0.06, 0.03);
+                        if (Math.abs(i) <= 2) {
+                            level.sendParticles(ParticleTypes.GLOW, pt.x, pt.y, pt.z, 1, 0.05, 0.16, 0.05, 0.02);
+                        }
+                        if (Math.abs(i) % 2 == 0) {
+                            level.sendParticles(ParticleTypes.END_ROD, pt.x, pt.y, pt.z, 1, 0.04, 0.14, 0.04, 0.01);
+                        }
+                    } else {
+                        level.sendParticles(ParticleTypes.SPLASH, pt.x, pt.y, pt.z, 3, 0.06, 0.22, 0.06, 0.05);
+                        level.sendParticles(ParticleTypes.BUBBLE_POP, pt.x, pt.y, pt.z, 1, 0.05, 0.18, 0.05, 0.02);
+                        if (Math.abs(i) <= 2) {
+                            level.sendParticles(ParticleTypes.SNOWFLAKE, pt.x, pt.y, pt.z, 1, 0.04, 0.16, 0.04, 0.01);
+                        }
+                        if (i == 0) {
+                            level.sendParticles(ParticleTypes.GLOW, pt.x, pt.y, pt.z, 2, 0.08, 0.15, 0.08, 0.02);
+                        }
+                    }
+                }
+                if (wave.ageTicks % 2 == 1) {
+                    level.sendParticles(ParticleTypes.SWEEP_ATTACK, wave.pos.x, wave.pos.y, wave.pos.z, 1, 0.0, 0.0, 0.0, 0.0);
+                }
+
+                AABB searchBox = AABB.ofSize(wave.pos, 3.4, 2.2, 3.4);
+                List<LivingEntity> candidates = level.getEntitiesOfClass(
+                    LivingEntity.class, searchBox,
+                    e -> e != owner && e.isAlive() && !e.isSpectator() && !wave.hitTargets.contains(e.getUUID())
+                );
+                for (LivingEntity target : candidates) {
+                    Vec3 targetCenter = target.position().add(0.0, target.getBbHeight() * 0.5, 0.0);
+                    Vec3 rel = targetCenter.subtract(wave.pos);
+                    double sideDist = Math.abs(rel.dot(wave.right));
+                    double fwdDist = Math.abs(rel.dot(wave.forward));
+                    double yDist = Math.abs(rel.y);
+
+                    if (sideDist <= SLASH_WAVE_HALF_WIDTH + target.getBbWidth() * 0.5
+                        && yDist <= SLASH_WAVE_HALF_HEIGHT + target.getBbHeight() * 0.5
+                        && fwdDist <= SLASH_WAVE_SPEED + target.getBbWidth() * 0.5) {
+                        wave.hitTargets.add(target.getUUID());
+
+                        float dmg = (float) (SLASH_WAVE_DAMAGE * wave.multiplier);
+                        var src = owner != null ? level.damageSources().playerAttack(owner) : level.damageSources().magic();
+                        target.setInvulnerableTime(0);
+                        target.hurtServer(level, src, dmg);
+                        target.clearFire();
+
+                        if (wave.iceMode) {
+                            target.setTicksFrozen(Math.max(target.getTicksFrozen(), 200));
+                            target.addEffect(new MobEffectInstance(MobEffects.SLOWNESS, 70, 1));
+                            CHILLED_PARTICLE_UNTIL.put(target.getUUID(), now + 70L);
+                            level.sendParticles(ParticleTypes.SNOWFLAKE, target.getX(), target.getY() + target.getBbHeight() * 0.5, target.getZ(), 24, 0.45, 0.55, 0.45, 0.08);
+                            level.sendParticles(ParticleTypes.GLOW, target.getX(), target.getY() + target.getBbHeight() * 0.5, target.getZ(), 10, 0.4, 0.45, 0.4, 0.04);
+                            level.playSound(null, target.getX(), target.getY(), target.getZ(),
+                                SoundEvents.PLAYER_HURT_FREEZE, SoundSource.PLAYERS, 0.85f, 1.2f);
+                        } else {
+                            target.setTicksFrozen(Math.max(target.getTicksFrozen(), 100));
+                            target.addEffect(new MobEffectInstance(MobEffects.SLOWNESS, 40, 0));
+                        }
+                    }
+                }
+            }
+        }
+
+        // 0.6 พาร์ติเคิลเกล็ดน้ำแข็งวนรอบตัวม็อบที่โดนคลื่นน้ำแข็ง (Shift + คลิกซ้าย)
+        if (!CHILLED_PARTICLE_UNTIL.isEmpty() && now % 4L == 0L) {
+            var chillIt = CHILLED_PARTICLE_UNTIL.entrySet().iterator();
+            while (chillIt.hasNext()) {
+                var entry = chillIt.next();
+                if (entry.getValue() <= now) {
+                    chillIt.remove();
+                    continue;
+                }
+                Entity found = null;
+                for (ServerLevel lvl : server.getAllLevels()) {
+                    Entity e = lvl.getEntity(entry.getKey());
+                    if (e != null) {
+                        found = e;
+                        break;
+                    }
+                }
+                if (!(found instanceof LivingEntity living) || !living.isAlive()) {
+                    chillIt.remove();
+                    continue;
+                }
+                ServerLevel lvl = (ServerLevel) living.level();
+                lvl.sendParticles(ParticleTypes.SNOWFLAKE,
+                    living.getX(), living.getY() + living.getBbHeight() * 0.55, living.getZ(),
+                    6, 0.4, 0.45, 0.4, 0.03);
+            }
+        }
 
         // 1. ลบบล็อกน้ำต้นน้ำจากธาราชำระล้าง
         if (!TEMP_WATERS.isEmpty()) {
@@ -527,6 +730,7 @@ public class OceanHeartItem extends Item {
             return;
         }
 
+        tryFireSlashWave(serverLevel, player);
         boolean isWet = player.isInWater() || player.isInWaterOrRain();
         double multiplier = isWet ? 1.0 : 0.85;
 
@@ -576,6 +780,7 @@ public class OceanHeartItem extends Item {
         textConsumer.accept(Component.literal("✦ ธาตุน้ำ (Water Element)").withStyle(ChatFormatting.BLUE, ChatFormatting.BOLD));
         textConsumer.accept(Component.literal("• Passive ในน้ำ/ฝน: Regen I, Dolphin II, Water Breathing, Strength II (ขณะชาร์จได้ Resistance III)").withStyle(ChatFormatting.GRAY));
         textConsumer.accept(Component.literal("• Passive บนบก: Frost Walker I (กด Shift เพื่อลงน้ำ, พลังสกิลลดลง 15% เมื่อตัวแห้ง)").withStyle(ChatFormatting.GRAY));
+        textConsumer.accept(Component.literal("• คลิกซ้าย (Passive คลื่นดาบวารี/น้ำแข็งแนวตัด 2x1): ปกติ=คลื่นน้ำ | Shift=คลื่นน้ำแข็ง (หนาวเย็น+Slow II+เกล็ดน้ำแข็ง)").withStyle(ChatFormatting.AQUA));
         textConsumer.accept(Component.literal("• คอมโบ Frost Shatter: ฟันฮิตที่ 3 / ฟันศัตรูแช่แข็ง -> โบนัส +4.5D + ฮีล 1 หัวใจ (ลอบฟันตอนล่องหน +5.0D + Slow III!)").withStyle(ChatFormatting.YELLOW));
         textConsumer.accept(Component.literal(""));
         textConsumer.accept(Component.literal("• คลิกขวา (บนพื้น): หมอกวารี ล่องหน + Speed II 3 วิ / ก้มหน้าลงพื้น: น้ำพุแรงดันสูง ดีดตัว + แช่แข็ง").withStyle(ChatFormatting.AQUA));
@@ -681,6 +886,15 @@ public class OceanHeartItem extends Item {
 
         boolean isWet = player.isInWater() || player.isInWaterOrRain();
         boolean isHolding = slot == EquipmentSlot.MAINHAND || slot == EquipmentSlot.OFFHAND;
+
+        // ตรวจจับการฟาดคลิกซ้ายกลางอากาศ (ปล่อยคลื่นดาบวารี/น้ำแข็งแนวตัด)
+        if (slot == EquipmentSlot.MAINHAND) {
+            boolean swingingNow = player.isSwinging();
+            boolean wasSwinging = Boolean.TRUE.equals(WAS_SWINGING.put(player.getUUID(), swingingNow));
+            if (swingingNow && !wasSwinging && !player.isUsingItem() && !player.isSpectator()) {
+                tryFireSlashWave(level, player);
+            }
+        }
 
         // ตรวจจับการตกกระทบพื้น/น้ำของสกิล: สึนามิดิ่งสมุทร (Abyssal Dive)
         AbyssalDropState drop = ACTIVE_ABYSSAL_DROPS.get(player.getUUID());

@@ -114,7 +114,7 @@ public class MahabhutaItem extends Item {
     private static final Map<UUID, CataclysmDropState> ACTIVE_CATACLYSM_DROPS = new HashMap<>();
 
     // ระบบปักหมุดวาร์ปจตุธาตุ: หน่วงเวลา -> วาร์ป + ระเบิดสะสมดาเมจ (Anti-Camp + Echo Recall) -> คูลดาวน์แยกเฉพาะ TP 2.25 วิ (45 ticks)
-    private static final long TP_DELAY_TICKS = 240L;
+    private static final long TP_DELAY_TICKS = 300L;
     private static final long TP_COOLDOWN_TICKS = 45L;
     private static final float TP_ECHO_DAMAGE_RATIO = 0.45f;
     private static final float TP_BURST_BASE_DAMAGE = 4.0f;
@@ -146,6 +146,45 @@ public class MahabhutaItem extends Item {
     }
     private static final Map<UUID, PendingAimTeleport> PENDING_AIM_TELEPORTS = new HashMap<>();
     private static final Map<UUID, Long> TP_COOLDOWN_UNTIL = new HashMap<>();
+
+    // สกิล Passive คลิกซ้าย: คลื่นดาบแนวตัด (กว้าง 2 บล็อก สูง 1 บล็อก) — Shift=น้ำแข็ง | ในน้ำ=น้ำ | กลางอากาศ=ลม | บนพื้น=ไฟ (ครบ 5 สแต็ก -> สายฟ้าล็อคเป้า!)
+    private enum SlashWaveElement { FIRE, WATER, WIND, ICE }
+    private static final long SLASH_WAVE_COOLDOWN_TICKS = 10L;   // คูลดาวน์คลื่นฟาด 0.5 วิ
+    private static final float SLASH_WAVE_DAMAGE = 1.5f;         // ดาเมจคลื่นดาบ (ฮิตที่ 2)
+    private static final double SLASH_WAVE_SPEED = 1.35;         // ความเร็วคลื่น (บล็อก/tick)
+    private static final int SLASH_WAVE_MAX_TICKS = 10;          // ระยะเวลาคลื่น (~13.5 บล็อก)
+    private static final double SLASH_WAVE_HALF_WIDTH = 1.0;     // ครึ่งความกว้าง = 1.0 (รวมกว้าง 2 บล็อก)
+    private static final double SLASH_WAVE_HALF_HEIGHT = 0.5;    // ครึ่งความสูง = 0.5 (รวมสูง 1 บล็อก)
+    private static final int SLASH_WAVE_LIGHTNING_STACKS = 5;    // ฟาดคลื่นครบ 5 ครั้ง -> เรียกสายฟ้าล็อคเป้า
+    private static class ActiveSlashWave {
+        final UUID ownerId;
+        final ResourceKey<Level> dimension;
+        Vec3 pos;
+        final Vec3 forward;
+        final Vec3 right;
+        final SlashWaveElement element;
+        final boolean lightningCharged;
+        final long expireTick;
+        int ageTicks = 0;
+        final Set<UUID> hitTargets = new HashSet<>();
+
+        ActiveSlashWave(UUID ownerId, ResourceKey<Level> dimension, Vec3 startPos,
+                        Vec3 forward, Vec3 right, SlashWaveElement element, boolean lightningCharged, long expireTick) {
+            this.ownerId = ownerId;
+            this.dimension = dimension;
+            this.pos = startPos;
+            this.forward = forward;
+            this.right = right;
+            this.element = element;
+            this.lightningCharged = lightningCharged;
+            this.expireTick = expireTick;
+        }
+    }
+    private static final List<ActiveSlashWave> ACTIVE_SLASH_WAVES = new ArrayList<>();
+    private static final Map<UUID, Long> SLASH_WAVE_COOLDOWN_UNTIL = new HashMap<>();
+    private static final Map<UUID, Boolean> WAS_SWINGING = new HashMap<>();
+    private static final Map<UUID, Integer> SLASH_WAVE_STACKS = new HashMap<>();
+    private static final Map<UUID, Long> CHILLED_PARTICLE_UNTIL = new HashMap<>();
 
     // สถานะตัดอากาศ 3 วิ (จากโหมดวารี)
     private static final Map<UUID, Long> DROWNED_DEADLINE_TICK = new ConcurrentHashMap<>();
@@ -232,6 +271,7 @@ public class MahabhutaItem extends Item {
                 discardAnchorMarker(server, tp);
             }
             PENDING_AIM_TELEPORTS.clear();
+            ACTIVE_SLASH_WAVES.clear();
         });
         ServerLivingEntityEvents.AFTER_DAMAGE.register((entity, source, baseDamageTaken, damageTaken, blocked) -> {
             if (!blocked && damageTaken > 0.0f) {
@@ -322,6 +362,71 @@ public class MahabhutaItem extends Item {
         Entity marker = level.getEntity(tp.markerEntityId);
         if (marker != null && marker.isAlive()) {
             marker.discard();
+        }
+    }
+
+    // ยิงคลื่นดาบแนวตัด (Passive คลิกซ้าย: Shift=คลื่นน้ำแข็ง | ในน้ำ=คลื่นน้ำ | กลางอากาศ=คลื่นลม | บนพื้น=คลื่นไฟ) ครบ 5 ครั้ง -> สายฟ้าล็อคเป้า
+    private static void tryFireSlashWave(ServerLevel level, Player player) {
+        long now = level.getServer().getTickCount();
+        long cdUntil = SLASH_WAVE_COOLDOWN_UNTIL.getOrDefault(player.getUUID(), 0L);
+        if (cdUntil > now) {
+            return;
+        }
+        SLASH_WAVE_COOLDOWN_UNTIL.put(player.getUUID(), now + SLASH_WAVE_COOLDOWN_TICKS);
+
+        SlashWaveElement elem;
+        if (player.isShiftKeyDown()) {
+            elem = SlashWaveElement.ICE;
+        } else if (player.isInWater()) {
+            elem = SlashWaveElement.WATER;
+        } else if (!player.onGround()) {
+            elem = SlashWaveElement.WIND;
+        } else {
+            elem = SlashWaveElement.FIRE;
+        }
+
+        int stacks = SLASH_WAVE_STACKS.getOrDefault(player.getUUID(), 0) + 1;
+        boolean lightningCharged = stacks >= SLASH_WAVE_LIGHTNING_STACKS;
+        if (lightningCharged) {
+            SLASH_WAVE_STACKS.put(player.getUUID(), 0);
+        } else {
+            SLASH_WAVE_STACKS.put(player.getUUID(), stacks);
+            if (stacks == SLASH_WAVE_LIGHTNING_STACKS - 1) {
+                level.sendParticles(ParticleTypes.ELECTRIC_SPARK, player.getX(), player.getY() + 1.1, player.getZ(), 14, 0.45, 0.45, 0.45, 0.1);
+                level.playSound(null, player.getX(), player.getY(), player.getZ(),
+                    SoundEvents.RESPAWN_ANCHOR_CHARGE, SoundSource.PLAYERS, 0.65f, 1.55f);
+            }
+        }
+
+        Vec3 forward = player.getLookAngle().normalize();
+        Vec3 flatRight = new Vec3(-forward.z, 0.0, forward.x);
+        Vec3 right = flatRight.lengthSqr() > 1.0E-4 ? flatRight.normalize() : new Vec3(1.0, 0.0, 0.0);
+        Vec3 startPos = player.getEyePosition().subtract(0.0, 0.25, 0.0).add(forward.scale(1.0));
+
+        ACTIVE_SLASH_WAVES.add(new ActiveSlashWave(
+            player.getUUID(), level.dimension(), startPos, forward, right, elem, lightningCharged, now + SLASH_WAVE_MAX_TICKS
+        ));
+
+        level.playSound(null, player.getX(), player.getY(), player.getZ(),
+            SoundEvents.PLAYER_ATTACK_SWEEP, SoundSource.PLAYERS, 0.9f, 1.25f);
+        switch (elem) {
+            case FIRE -> level.playSound(null, player.getX(), player.getY(), player.getZ(),
+                SoundEvents.FIRECHARGE_USE, SoundSource.PLAYERS, 0.55f, 1.35f);
+            case WATER -> level.playSound(null, player.getX(), player.getY(), player.getZ(),
+                SoundEvents.PLAYER_SPLASH, SoundSource.PLAYERS, 0.7f, 1.3f);
+            case WIND -> level.playSound(null, player.getX(), player.getY(), player.getZ(),
+                SoundEvents.BREEZE_WIND_CHARGE_BURST.value(), SoundSource.PLAYERS, 0.65f, 1.45f);
+            case ICE -> {
+                level.playSound(null, player.getX(), player.getY(), player.getZ(),
+                    SoundEvents.PLAYER_HURT_FREEZE, SoundSource.PLAYERS, 0.75f, 1.35f);
+                level.playSound(null, player.getX(), player.getY(), player.getZ(),
+                    SoundEvents.GLASS_BREAK, SoundSource.PLAYERS, 0.45f, 1.6f);
+            }
+        }
+        if (lightningCharged) {
+            level.playSound(null, player.getX(), player.getY(), player.getZ(),
+                SoundEvents.TRIDENT_THUNDER.value(), SoundSource.PLAYERS, 0.7f, 1.4f);
+            level.sendParticles(ParticleTypes.ELECTRIC_SPARK, startPos.x, startPos.y, startPos.z, 18, 0.5, 0.3, 0.5, 0.14);
         }
     }
 
@@ -462,6 +567,9 @@ public class MahabhutaItem extends Item {
             if (!TP_COOLDOWN_UNTIL.isEmpty()) {
                 TP_COOLDOWN_UNTIL.entrySet().removeIf(entry -> entry.getValue() <= now);
             }
+            if (!SLASH_WAVE_COOLDOWN_UNTIL.isEmpty()) {
+                SLASH_WAVE_COOLDOWN_UNTIL.entrySet().removeIf(entry -> entry.getValue() <= now);
+            }
         }
 
         // 0. คืน Magma Block จาก Lava Walker กลับเป็นลาวา
@@ -559,6 +667,163 @@ public class MahabhutaItem extends Item {
                         }
                     }
                     ringIt.remove();
+                }
+            }
+        }
+
+        // 1.7 อัปเดตคลื่นดาบแนวตัด (Passive คลิกซ้าย: ไฟ / น้ำ / ลม — กว้าง 2 สูง 1 บล็อก)
+        if (!ACTIVE_SLASH_WAVES.isEmpty()) {
+            var waveIt = ACTIVE_SLASH_WAVES.iterator();
+            while (waveIt.hasNext()) {
+                ActiveSlashWave wave = waveIt.next();
+                ServerLevel level = server.getLevel(wave.dimension);
+                if (level == null || now > wave.expireTick) {
+                    waveIt.remove();
+                    continue;
+                }
+
+                ServerPlayer owner = server.getPlayerList().getPlayer(wave.ownerId);
+                if (wave.ageTicks > 0) {
+                    wave.pos = wave.pos.add(wave.forward.scale(SLASH_WAVE_SPEED));
+                }
+                wave.ageTicks++;
+
+                // ชนบล็อกทึบ -> สลายคลื่นทันที
+                BlockPos centerBlock = BlockPos.containing(wave.pos.x, wave.pos.y, wave.pos.z);
+                if (!level.getBlockState(centerBlock).getCollisionShape(level, centerBlock).isEmpty()) {
+                    switch (wave.element) {
+                        case FIRE -> level.sendParticles(ParticleTypes.FLAME, wave.pos.x, wave.pos.y, wave.pos.z, 8, 0.3, 0.2, 0.3, 0.05);
+                        case WATER -> level.sendParticles(ParticleTypes.SPLASH, wave.pos.x, wave.pos.y, wave.pos.z, 10, 0.3, 0.2, 0.3, 0.08);
+                        case WIND -> level.sendParticles(ParticleTypes.CLOUD, wave.pos.x, wave.pos.y, wave.pos.z, 8, 0.3, 0.2, 0.3, 0.05);
+                        case ICE -> {
+                            level.sendParticles(ParticleTypes.SNOWFLAKE, wave.pos.x, wave.pos.y, wave.pos.z, 12, 0.35, 0.25, 0.35, 0.06);
+                            level.sendParticles(ParticleTypes.GLOW, wave.pos.x, wave.pos.y, wave.pos.z, 6, 0.25, 0.2, 0.25, 0.04);
+                        }
+                    }
+                    waveIt.remove();
+                    continue;
+                }
+
+                // วาดพาร์ติเคิลคลื่นแนวตัดรูปพระจันทร์เสี้ยว (กว้าง 2 บล็อก สูง 1 บล็อก)
+                for (int i = -4; i <= 4; i++) {
+                    double t = i / 4.0; // -1.0 ถึง +1.0
+                    double sideOffset = t * SLASH_WAVE_HALF_WIDTH;
+                    double curveFwd = (1.0 - t * t) * 0.45;
+                    Vec3 pt = wave.pos.add(wave.right.scale(sideOffset)).add(wave.forward.scale(curveFwd));
+
+                    switch (wave.element) {
+                        case FIRE -> {
+                            level.sendParticles(ParticleTypes.FLAME, pt.x, pt.y, pt.z, 2, 0.06, 0.22, 0.06, 0.02);
+                            if (Math.abs(i) <= 2) {
+                                level.sendParticles(ParticleTypes.SOUL_FIRE_FLAME, pt.x, pt.y, pt.z, 1, 0.04, 0.16, 0.04, 0.01);
+                            }
+                            if (Math.abs(i) == 4) {
+                                level.sendParticles(ParticleTypes.LAVA, pt.x, pt.y, pt.z, 1, 0.05, 0.12, 0.05, 0.02);
+                            }
+                        }
+                        case WATER -> {
+                            level.sendParticles(ParticleTypes.SPLASH, pt.x, pt.y, pt.z, 3, 0.06, 0.22, 0.06, 0.05);
+                            level.sendParticles(ParticleTypes.BUBBLE_POP, pt.x, pt.y, pt.z, 1, 0.05, 0.18, 0.05, 0.02);
+                            if (Math.abs(i) <= 2) {
+                                level.sendParticles(ParticleTypes.SNOWFLAKE, pt.x, pt.y, pt.z, 1, 0.04, 0.16, 0.04, 0.01);
+                            }
+                            if (i == 0) {
+                                level.sendParticles(ParticleTypes.GLOW, pt.x, pt.y, pt.z, 2, 0.08, 0.15, 0.08, 0.02);
+                            }
+                        }
+                        case WIND -> {
+                            level.sendParticles(ParticleTypes.CLOUD, pt.x, pt.y, pt.z, 2, 0.06, 0.22, 0.06, 0.02);
+                            if (Math.abs(i) <= 2) {
+                                level.sendParticles(ParticleTypes.END_ROD, pt.x, pt.y, pt.z, 1, 0.04, 0.15, 0.04, 0.01);
+                            }
+                        }
+                        case ICE -> {
+                            level.sendParticles(ParticleTypes.SNOWFLAKE, pt.x, pt.y, pt.z, 3, 0.06, 0.22, 0.06, 0.03);
+                            if (Math.abs(i) <= 2) {
+                                level.sendParticles(ParticleTypes.GLOW, pt.x, pt.y, pt.z, 1, 0.05, 0.16, 0.05, 0.02);
+                            }
+                            if (Math.abs(i) % 2 == 0) {
+                                level.sendParticles(ParticleTypes.END_ROD, pt.x, pt.y, pt.z, 1, 0.04, 0.14, 0.04, 0.01);
+                            }
+                        }
+                    }
+
+                    // ประกายสายฟ้าวิ่งไปกับคลื่นเมื่อฟาดครบ 5 สแต็ก
+                    if (wave.lightningCharged && Math.abs(i) % 2 == 0) {
+                        level.sendParticles(ParticleTypes.ELECTRIC_SPARK, pt.x, pt.y, pt.z, 2, 0.08, 0.18, 0.08, 0.06);
+                    }
+                }
+                if (wave.ageTicks % 2 == 1) {
+                    level.sendParticles(ParticleTypes.SWEEP_ATTACK, wave.pos.x, wave.pos.y, wave.pos.z, 1, 0.0, 0.0, 0.0, 0.0);
+                    if (wave.element == SlashWaveElement.WIND) {
+                        level.sendParticles(ParticleTypes.GUST, wave.pos.x, wave.pos.y, wave.pos.z, 1, 0.12, 0.12, 0.12, 0.01);
+                    }
+                }
+
+                // เช็กการชนศัตรูในขอบเขตกว้าง 2 บล็อก สูง 1 บล็อก (รีเซ็ต invulnerableTime เพื่อให้ติดเป็นฮิตที่ 2 แน่นอน!)
+                AABB searchBox = AABB.ofSize(wave.pos, 3.4, 2.2, 3.4);
+                List<LivingEntity> candidates = level.getEntitiesOfClass(
+                    LivingEntity.class, searchBox,
+                    e -> e != owner && e.isAlive() && !e.isSpectator() && !wave.hitTargets.contains(e.getUUID())
+                );
+                for (LivingEntity target : candidates) {
+                    Vec3 targetCenter = target.position().add(0.0, target.getBbHeight() * 0.5, 0.0);
+                    Vec3 rel = targetCenter.subtract(wave.pos);
+                    double sideDist = Math.abs(rel.dot(wave.right));
+                    double fwdDist = Math.abs(rel.dot(wave.forward));
+                    double yDist = Math.abs(rel.y);
+
+                    if (sideDist <= SLASH_WAVE_HALF_WIDTH + target.getBbWidth() * 0.5
+                        && yDist <= SLASH_WAVE_HALF_HEIGHT + target.getBbHeight() * 0.5
+                        && fwdDist <= SLASH_WAVE_SPEED + target.getBbWidth() * 0.5) {
+                        wave.hitTargets.add(target.getUUID());
+
+                        float dmg = SLASH_WAVE_DAMAGE;
+                        if (wave.element == SlashWaveElement.FIRE && isSolarBurning(level, target)) {
+                            dmg += 1.5f;
+                        } else if (wave.element == SlashWaveElement.WIND && !target.onGround()) {
+                            dmg *= 1.5f;
+                        }
+
+                        var src = owner != null ? level.damageSources().playerAttack(owner) : level.damageSources().magic();
+                        target.setInvulnerableTime(0); // กันระบบอมตะชั่วคราวบล็อกฮิตที่ 2
+                        target.hurtServer(level, src, dmg);
+
+                        switch (wave.element) {
+                            case FIRE -> markSolarBurn(level, target, 3.0f);
+                            case WATER -> {
+                                target.setTicksFrozen(Math.max(target.getTicksFrozen(), 100));
+                                target.addEffect(new MobEffectInstance(MobEffects.SLOWNESS, 40, 0));
+                            }
+                            case WIND -> {
+                                Vec3 curVel = target.getDeltaMovement();
+                                target.setDeltaMovement(curVel.x + wave.forward.x * 0.25, Math.max(curVel.y, 0.28), curVel.z + wave.forward.z * 0.25);
+                                target.syncVelocity = true;
+                            }
+                            case ICE -> {
+                                target.setTicksFrozen(Math.max(target.getTicksFrozen(), 200));
+                                target.addEffect(new MobEffectInstance(MobEffects.SLOWNESS, 70, 1)); // Slow II 3.5 วิ
+                                CHILLED_PARTICLE_UNTIL.put(target.getUUID(), now + 70L);
+                                level.sendParticles(ParticleTypes.SNOWFLAKE, target.getX(), target.getY() + target.getBbHeight() * 0.5, target.getZ(), 24, 0.45, 0.55, 0.45, 0.08);
+                                level.sendParticles(ParticleTypes.GLOW, target.getX(), target.getY() + target.getBbHeight() * 0.5, target.getZ(), 10, 0.4, 0.45, 0.4, 0.04);
+                                level.playSound(null, target.getX(), target.getY(), target.getZ(),
+                                    SoundEvents.PLAYER_HURT_FREEZE, SoundSource.PLAYERS, 0.85f, 1.2f);
+                            }
+                        }
+
+                        // ฟาดคลื่นครบ 5 ครั้ง -> เรียกสายฟ้าผ่าล็อคเป้าลงที่ม็อบที่โดนคลื่นฟาด!
+                        if (wave.lightningCharged) {
+                            LightningBolt bolt = EntityTypes.LIGHTNING_BOLT.create(level, EntitySpawnReason.TRIGGERED);
+                            if (bolt != null) {
+                                bolt.setPos(target.getX(), target.getY(), target.getZ());
+                                if (owner != null) {
+                                    bolt.setCause(owner);
+                                }
+                                level.addFreshEntity(bolt);
+                            }
+                            level.sendParticles(ParticleTypes.ELECTRIC_SPARK, target.getX(), target.getY() + 1.0, target.getZ(), 26, 0.5, 0.75, 0.5, 0.16);
+                        }
+                    }
                 }
             }
         }
@@ -696,139 +961,8 @@ public class MahabhutaItem extends Item {
                 }
 
                 // ครบกำหนดเวลา -> สลายดาบปักหมุดแล้ววาร์ปกลับจุดมาร์ก (ไม่จำกัดระยะในมิติเดียวกัน)
-                tp.detonating = true;
-                discardAnchorMarker(server, tp);
                 tpIt.remove();
-
-                double px = sp.getX(), py = sp.getY(), pz = sp.getZ();
-                double tx = tp.targetX, ty = tp.targetY, tz = tp.targetZ;
-
-                sp.teleportTo(tx, ty, tz);
-                sp.resetFallDistance();
-                sp.addEffect(new MobEffectInstance(MobEffects.SPEED, 40, 1, true, false, true));
-                // เกราะทองกันดักตี 2 หัวใจ 3 วิ (Anti-Camp Absorption I)
-                sp.addEffect(new MobEffectInstance(MobEffects.ABSORPTION, 60, 0, true, false, true));
-
-                // ฮีลเลือดจากดาเมจที่สะสมไว้แบบสมดุล
-                float healAmount = tp.storedDamage > 0.0f
-                    ? Math.min(tp.storedDamage * TP_HEAL_RATIO, TP_MAX_HEAL)
-                    : 0.0f;
-                if (healAmount >= 0.5f) {
-                    sp.heal(healAmount);
-                }
-
-                // คำนวณดาเมจระเบิดจตุธาตุตอนวาร์ปถึงจุดหมุด
-                float burstDamage = Math.min(TP_BURST_BASE_DAMAGE + (tp.storedDamage * TP_ECHO_DAMAGE_RATIO), TP_BURST_MAX_DAMAGE);
-                AABB burstBox = AABB.ofSize(new Vec3(tx, ty, tz), TP_BURST_RADIUS * 2.0, 5.0, TP_BURST_RADIUS * 2.0);
-                List<LivingEntity> burstTargets = tpLevel.getEntitiesOfClass(
-                    LivingEntity.class, burstBox,
-                    e -> e != sp && e.isAlive() && !e.isSpectator()
-                        && e.distanceToSqr(tx, ty, tz) <= TP_BURST_RADIUS * TP_BURST_RADIUS
-                );
-                for (LivingEntity target : burstTargets) {
-                    target.hurtServer(tpLevel, tpLevel.damageSources().explosion(sp, sp), burstDamage);
-                    // ระเบิด 4 ธาตุพร้อมกัน: อัคนี (เผา) + วารี (แช่แข็ง) + พสุธา (Slow II) + วายุ (ผลักกันดักตี)
-                    markSolarBurn(tpLevel, target, 3.5f);
-                    target.setTicksFrozen(Math.max(target.getTicksFrozen(), 140));
-                    target.addEffect(new MobEffectInstance(MobEffects.SLOWNESS, 50, 1));
-                    triggerShatterMark(tpLevel, sp, target);
-
-                    Vec3 away = new Vec3(target.getX() - tx, 0.0, target.getZ() - tz);
-                    Vec3 pushDir = away.lengthSqr() > 0.001 ? away.normalize() : sp.getLookAngle();
-                    target.setDeltaMovement(pushDir.x * 1.15, 0.45, pushDir.z * 1.15);
-                    target.syncVelocity = true;
-                }
-
-                BlockParticleOption mossParticle = new BlockParticleOption(ParticleTypes.BLOCK, Blocks.MOSS_BLOCK.defaultBlockState());
-
-                // 1) ระเบิดจตุธาตุ + Gust + Poof ทั้งจุดที่มาและจุดที่ไป
-                double[][] endpoints = { { px, py, pz }, { tx, ty, tz } };
-                for (int ep = 0; ep < 2; ep++) {
-                    double ex = endpoints[ep][0];
-                    double ey = endpoints[ep][1];
-                    double ez = endpoints[ep][2];
-
-                    // พสุธา + Poof
-                    tpLevel.sendParticles(ParticleTypes.POOF, ex, ey + 0.9, ez, 16, 0.35, 0.5, 0.35, 0.08);
-                    tpLevel.sendParticles(mossParticle, ex, ey + 0.8, ez, 20, 0.45, 0.55, 0.45, 0.12);
-                    tpLevel.sendParticles(ParticleTypes.WHITE_ASH, ex, ey + 1.0, ez, 14, 0.4, 0.55, 0.4, 0.05);
-                    tpLevel.sendParticles(ParticleTypes.TOTEM_OF_UNDYING, ex, ey + 1.0, ez, 16, 0.45, 0.55, 0.45, 0.2);
-
-                    // วายุ (Gust + Cloud)
-                    tpLevel.sendParticles(ParticleTypes.GUST_EMITTER_SMALL, ex, ey + 1.0, ez, 1, 0.0, 0.0, 0.0, 0.0);
-                    tpLevel.sendParticles(ParticleTypes.GUST, ex, ey + 0.9, ez, 4, 0.35, 0.45, 0.35, 0.04);
-                    tpLevel.sendParticles(ParticleTypes.CLOUD, ex, ey + 0.85, ez, 10, 0.4, 0.4, 0.4, 0.06);
-
-                    // อัคนี + วารี
-                    tpLevel.sendParticles(ParticleTypes.FLAME, ex, ey + 0.8, ez, 12, 0.4, 0.45, 0.4, 0.08);
-                    tpLevel.sendParticles(ParticleTypes.SOUL_FIRE_FLAME, ex, ey + 0.9, ez, 8, 0.35, 0.45, 0.35, 0.06);
-                    tpLevel.sendParticles(ParticleTypes.SPLASH, ex, ey + 0.8, ez, 16, 0.45, 0.45, 0.45, 0.12);
-                    tpLevel.sendParticles(ParticleTypes.SNOWFLAKE, ex, ey + 0.9, ez, 10, 0.4, 0.45, 0.4, 0.06);
-
-                    // วงแหวนจตุธาตุ 16 จุดพุ่งกระจายรอบตัว
-                    for (int i = 0; i < 16; i++) {
-                        double angle = (2.0 * Math.PI * i) / 16.0;
-                        double dx = Math.cos(angle);
-                        double dz = Math.sin(angle);
-                        double rx = ex + dx * (ep == 1 ? TP_BURST_RADIUS * 0.65 : 1.35);
-                        double rz = ez + dz * (ep == 1 ? TP_BURST_RADIUS * 0.65 : 1.35);
-                        int mod = i % 4;
-                        if (mod == 0) {
-                            tpLevel.sendParticles(ParticleTypes.FLAME, rx, ey + 0.55, rz, 3, 0.12, 0.14, 0.12, 0.06);
-                        } else if (mod == 1) {
-                            tpLevel.sendParticles(ParticleTypes.GLOW, rx, ey + 0.65, rz, 3, 0.12, 0.14, 0.12, 0.04);
-                        } else if (mod == 2) {
-                            tpLevel.sendParticles(ParticleTypes.END_ROD, ex + dx * 0.7, ey + 0.9, ez + dz * 0.7, 0, dx * 0.45, 0.2, dz * 0.45, 1.0);
-                        } else {
-                            tpLevel.sendParticles(mossParticle, rx, ey + 0.45, rz, 4, 0.14, 0.14, 0.14, 0.08);
-                        }
-                    }
-                }
-
-                // เอฟเฟกต์ระเบิดจตุธาตุเสริมตรงจุดหมายปลายทาง
-                tpLevel.sendParticles(ParticleTypes.EXPLOSION_EMITTER, tx, ty + 0.9, tz, 1, 0.0, 0.0, 0.0, 0.0);
-                if (tp.storedDamage > 0.0f) {
-                    tpLevel.sendParticles(ParticleTypes.SONIC_BOOM, tx, ty + 1.0, tz, 1, 0.0, 0.0, 0.0, 0.0);
-                    tpLevel.sendParticles(ParticleTypes.GUST_EMITTER_LARGE, tx, ty + 0.9, tz, 1, 0.0, 0.0, 0.0, 0.0);
-                }
-
-                // 2) เส้นแสงจตุธาตุเชื่อมระหว่างจุดที่มา -> จุดที่ไป (จำกัดจำนวนจุดไม่เกิน 40 กันแล็กเมื่อวาร์ประยะไกล)
-                Vec3 fromVec = new Vec3(px, py + 0.95, pz);
-                Vec3 toVec = new Vec3(tx, ty + 0.95, tz);
-                Vec3 diff = toVec.subtract(fromVec);
-                double dist = diff.length();
-                if (dist > 0.5) {
-                    Vec3 stepDir = diff.normalize();
-                    int steps = Math.min(40, Math.max(4, (int) Math.ceil(dist / 0.55)));
-                    for (int s = 1; s < steps; s++) {
-                        double frac = s / (double) steps;
-                        Vec3 pt = fromVec.add(stepDir.scale(dist * frac));
-                        int mod = s % 4;
-                        if (mod == 0) tpLevel.sendParticles(ParticleTypes.FLAME, pt.x, pt.y, pt.z, 2, 0.1, 0.1, 0.1, 0.02);
-                        else if (mod == 1) tpLevel.sendParticles(ParticleTypes.SPLASH, pt.x, pt.y, pt.z, 3, 0.12, 0.12, 0.12, 0.04);
-                        else if (mod == 2) tpLevel.sendParticles(ParticleTypes.GUST, pt.x, pt.y, pt.z, 1, 0.1, 0.1, 0.1, 0.01);
-                        else tpLevel.sendParticles(mossParticle, pt.x, pt.y, pt.z, 3, 0.12, 0.12, 0.12, 0.04);
-                        if (s % 2 == 0) {
-                            tpLevel.sendParticles(ParticleTypes.END_ROD, pt.x, pt.y, pt.z, 1, 0.06, 0.06, 0.06, 0.01);
-                        }
-                    }
-                }
-
-                tpLevel.playSound(null, px, py, pz, SoundEvents.RESPAWN_ANCHOR_CHARGE, SoundSource.PLAYERS, 0.9f, 1.25f);
-                tpLevel.playSound(null, px, py, pz, SoundEvents.BREEZE_WIND_CHARGE_BURST.value(), SoundSource.PLAYERS, 1.0f, 1.35f);
-                tpLevel.playSound(null, tx, ty, tz, SoundEvents.GENERIC_EXPLODE.value(), SoundSource.PLAYERS, 1.2f, 1.05f);
-                tpLevel.playSound(null, tx, ty, tz, SoundEvents.RESPAWN_ANCHOR_CHARGE, SoundSource.PLAYERS, 1.0f, 1.1f);
-                tpLevel.playSound(null, tx, ty, tz, SoundEvents.BREEZE_WIND_CHARGE_BURST.value(), SoundSource.PLAYERS, 1.15f, 1.2f);
-
-                // เริ่มนับคูลดาวน์แยกเฉพาะสกิล TP 2.25 วิ หลังวาร์ปสำเร็จ
-                TP_COOLDOWN_UNTIL.put(tp.playerId, now + TP_COOLDOWN_TICKS);
-                String healMsg = healAmount >= 0.5f
-                    ? String.format(Locale.ROOT, " | ฮีล +%.1f♥", healAmount / 2.0f)
-                    : "";
-                sp.sendOverlayMessage(
-                    Component.literal(String.format(Locale.ROOT, "✦ Blink! ระเบิด %.1fD%s (CD 2.25 วิ) ✦", burstDamage, healMsg))
-                        .withStyle(ChatFormatting.GOLD, ChatFormatting.BOLD)
-                );
+                executePendingTeleport(server, tpLevel, sp, tp, now);
             }
         }
 
@@ -1057,6 +1191,34 @@ public class MahabhutaItem extends Item {
                 }
             }
         }
+
+        // 6. พาร์ติเคิลเกล็ดน้ำแข็งวนรอบตัวม็อบที่โดนคลื่นน้ำแข็ง (Shift + คลิกซ้าย)
+        if (!CHILLED_PARTICLE_UNTIL.isEmpty() && now % 4L == 0L) {
+            var chillIt = CHILLED_PARTICLE_UNTIL.entrySet().iterator();
+            while (chillIt.hasNext()) {
+                var entry = chillIt.next();
+                if (entry.getValue() <= now) {
+                    chillIt.remove();
+                    continue;
+                }
+                Entity found = null;
+                for (ServerLevel lvl : server.getAllLevels()) {
+                    Entity e = lvl.getEntity(entry.getKey());
+                    if (e != null) {
+                        found = e;
+                        break;
+                    }
+                }
+                if (!(found instanceof LivingEntity living) || !living.isAlive()) {
+                    chillIt.remove();
+                    continue;
+                }
+                ServerLevel lvl = (ServerLevel) living.level();
+                lvl.sendParticles(ParticleTypes.SNOWFLAKE,
+                    living.getX(), living.getY() + living.getBbHeight() * 0.55, living.getZ(),
+                    6, 0.4, 0.45, 0.4, 0.03);
+            }
+        }
     }
 
     private static void detonateResonantOrb(ServerLevel level, Player owner, Vec3 pos, ElementResonance resonance) {
@@ -1195,6 +1357,7 @@ public class MahabhutaItem extends Item {
         textConsumer.accept(Component.literal("✦ มหาภูต (Mahābhūta — จตุธาตุพ้องภูมิ)").withStyle(ChatFormatting.GOLD, ChatFormatting.BOLD));
         textConsumer.accept(Component.literal("• Passive อมตะธาตุ: Regen II, Speed II, Strength II, Resistance II (ชาร์จได้ Resistance IV), เดินน้ำ/ลาวา, ล้างดีบัฟ").withStyle(ChatFormatting.GRAY));
         textConsumer.accept(Component.literal("• พ้องธาตุอัตโนมัติ: ในน้ำ/ฝน (วารี) | กลางอากาศ/ยอดเขา (วายุ) | ใต้ดิน/ถ้ำ (พสุธา) | แดดจ้า/ไฟ/Nether (อัคนี)").withStyle(ChatFormatting.AQUA));
+        textConsumer.accept(Component.literal("• คลิกซ้าย (Passive คลื่นดาบแนวตัด 2x1): Shift=คลื่นน้ำแข็ง | ในน้ำ=คลื่นน้ำ | กลางอากาศ=คลื่นลม | บนพื้น=คลื่นไฟ (ครบ 5 ครั้ง -> สายฟ้าล็อคเป้า!)").withStyle(ChatFormatting.GOLD));
         textConsumer.accept(Component.literal("• ฟันคอมโบ 5 ฮิต: ดิน (Slow) -> น้ำ (Freeze/Shatter) -> ลม (ลอย) -> ไฟ (เผา) -> ฮิต 5 ระเบิดมหาภูต +7.5D AOE + Shatter Mark!").withStyle(ChatFormatting.YELLOW));
         textConsumer.accept(Component.literal(""));
         textConsumer.accept(Component.literal("• คลิกขวา (บนพื้น): ศรจตุธาตุแปรผันตามธาตุนำ (Solar Orb+WindCharge) / ก้มพื้นระเบิดดีดตัว + เสกเขี้ยวพสุธา 2 วงทันที").withStyle(ChatFormatting.WHITE));
@@ -1278,6 +1441,7 @@ public class MahabhutaItem extends Item {
     @Override
     public void postHurtEnemy(ItemStack stack, LivingEntity target, LivingEntity attacker) {
         if (attacker instanceof Player player && attacker.level() instanceof ServerLevel serverLevel) {
+            tryFireSlashWave(serverLevel, player);
             int hit = HIT_COMBO_COUNT.getOrDefault(player.getUUID(), 0) + 1;
             double x = target.getX();
             double y = target.getY() + target.getBbHeight() * 0.55;
@@ -1386,6 +1550,15 @@ public class MahabhutaItem extends Item {
         }
 
         boolean isHolding = slot == EquipmentSlot.MAINHAND || slot == EquipmentSlot.OFFHAND;
+
+        // ตรวจจับการฟาดคลิกซ้ายกลางอากาศ (ปล่อยคลื่นดาบแนวตัดได้แม้ไม่ได้ฟันโดนตัวระยะประชิด)
+        if (slot == EquipmentSlot.MAINHAND) {
+            boolean swingingNow = player.isSwinging();
+            boolean wasSwinging = Boolean.TRUE.equals(WAS_SWINGING.put(player.getUUID(), swingingNow));
+            if (swingingNow && !wasSwinging && !player.isUsingItem() && !player.isSpectator()) {
+                tryFireSlashWave(level, player);
+            }
+        }
 
         CataclysmDropState drop = ACTIVE_CATACLYSM_DROPS.get(player.getUUID());
         if (drop != null) {
@@ -2691,6 +2864,161 @@ public class MahabhutaItem extends Item {
             pos.move(0, -1, 0);
         }
         return startY;
+    }
+
+    // ทำงานตอนวาร์ปถึงจุดหมุด (ใช้ร่วมกันทั้งตอนนับถอยหลังครบ และตอนกดปุ่มวาร์ปทันที)
+    private static void executePendingTeleport(MinecraftServer server, ServerLevel tpLevel, ServerPlayer sp,
+                                               PendingAimTeleport tp, long now) {
+        tp.detonating = true;
+        discardAnchorMarker(server, tp);
+
+        double px = sp.getX(), py = sp.getY(), pz = sp.getZ();
+        double tx = tp.targetX, ty = tp.targetY, tz = tp.targetZ;
+
+        sp.teleportTo(tx, ty, tz);
+        sp.resetFallDistance();
+        sp.addEffect(new MobEffectInstance(MobEffects.SPEED, 40, 1, true, false, true));
+        // เกราะทองกันดักตี 2 หัวใจ 3 วิ (Anti-Camp Absorption I)
+        sp.addEffect(new MobEffectInstance(MobEffects.ABSORPTION, 60, 0, true, false, true));
+
+        // ฮีลเลือดจากดาเมจที่สะสมไว้แบบสมดุล
+        float healAmount = tp.storedDamage > 0.0f
+            ? Math.min(tp.storedDamage * TP_HEAL_RATIO, TP_MAX_HEAL)
+            : 0.0f;
+        if (healAmount >= 0.5f) {
+            sp.heal(healAmount);
+        }
+
+        // คำนวณดาเมจระเบิดจตุธาตุตอนวาร์ปถึงจุดหมุด
+        float burstDamage = Math.min(TP_BURST_BASE_DAMAGE + (tp.storedDamage * TP_ECHO_DAMAGE_RATIO), TP_BURST_MAX_DAMAGE);
+        AABB burstBox = AABB.ofSize(new Vec3(tx, ty, tz), TP_BURST_RADIUS * 2.0, 5.0, TP_BURST_RADIUS * 2.0);
+        List<LivingEntity> burstTargets = tpLevel.getEntitiesOfClass(
+            LivingEntity.class, burstBox,
+            e -> e != sp && e.isAlive() && !e.isSpectator()
+                && e.distanceToSqr(tx, ty, tz) <= TP_BURST_RADIUS * TP_BURST_RADIUS
+        );
+        for (LivingEntity target : burstTargets) {
+            target.hurtServer(tpLevel, tpLevel.damageSources().explosion(sp, sp), burstDamage);
+            // ระเบิด 4 ธาตุพร้อมกัน: อัคนี (เผา) + วารี (แช่แข็ง) + พสุธา (Slow II) + วายุ (ผลักกันดักตี)
+            markSolarBurn(tpLevel, target, 3.5f);
+            target.setTicksFrozen(Math.max(target.getTicksFrozen(), 140));
+            target.addEffect(new MobEffectInstance(MobEffects.SLOWNESS, 50, 1));
+            triggerShatterMark(tpLevel, sp, target);
+
+            Vec3 away = new Vec3(target.getX() - tx, 0.0, target.getZ() - tz);
+            Vec3 pushDir = away.lengthSqr() > 0.001 ? away.normalize() : sp.getLookAngle();
+            target.setDeltaMovement(pushDir.x * 1.15, 0.45, pushDir.z * 1.15);
+            target.syncVelocity = true;
+        }
+
+        BlockParticleOption mossParticle = new BlockParticleOption(ParticleTypes.BLOCK, Blocks.MOSS_BLOCK.defaultBlockState());
+
+        // 1) ระเบิดจตุธาตุ + Gust + Poof ทั้งจุดที่มาและจุดที่ไป
+        double[][] endpoints = { { px, py, pz }, { tx, ty, tz } };
+        for (int ep = 0; ep < 2; ep++) {
+            double ex = endpoints[ep][0];
+            double ey = endpoints[ep][1];
+            double ez = endpoints[ep][2];
+
+            // พสุธา + Poof
+            tpLevel.sendParticles(ParticleTypes.POOF, ex, ey + 0.9, ez, 16, 0.35, 0.5, 0.35, 0.08);
+            tpLevel.sendParticles(mossParticle, ex, ey + 0.8, ez, 20, 0.45, 0.55, 0.45, 0.12);
+            tpLevel.sendParticles(ParticleTypes.WHITE_ASH, ex, ey + 1.0, ez, 14, 0.4, 0.55, 0.4, 0.05);
+            tpLevel.sendParticles(ParticleTypes.TOTEM_OF_UNDYING, ex, ey + 1.0, ez, 16, 0.45, 0.55, 0.45, 0.2);
+
+            // วายุ (Gust + Cloud)
+            tpLevel.sendParticles(ParticleTypes.GUST_EMITTER_SMALL, ex, ey + 1.0, ez, 1, 0.0, 0.0, 0.0, 0.0);
+            tpLevel.sendParticles(ParticleTypes.GUST, ex, ey + 0.9, ez, 4, 0.35, 0.45, 0.35, 0.04);
+            tpLevel.sendParticles(ParticleTypes.CLOUD, ex, ey + 0.85, ez, 10, 0.4, 0.4, 0.4, 0.06);
+
+            // อัคนี + วารี
+            tpLevel.sendParticles(ParticleTypes.FLAME, ex, ey + 0.8, ez, 12, 0.4, 0.45, 0.4, 0.08);
+            tpLevel.sendParticles(ParticleTypes.SOUL_FIRE_FLAME, ex, ey + 0.9, ez, 8, 0.35, 0.45, 0.35, 0.06);
+            tpLevel.sendParticles(ParticleTypes.SPLASH, ex, ey + 0.8, ez, 16, 0.45, 0.45, 0.45, 0.12);
+            tpLevel.sendParticles(ParticleTypes.SNOWFLAKE, ex, ey + 0.9, ez, 10, 0.4, 0.45, 0.4, 0.06);
+
+            // วงแหวนจตุธาตุ 16 จุดพุ่งกระจายรอบตัว
+            for (int i = 0; i < 16; i++) {
+                double angle = (2.0 * Math.PI * i) / 16.0;
+                double dx = Math.cos(angle);
+                double dz = Math.sin(angle);
+                double rx = ex + dx * (ep == 1 ? TP_BURST_RADIUS * 0.65 : 1.35);
+                double rz = ez + dz * (ep == 1 ? TP_BURST_RADIUS * 0.65 : 1.35);
+                int mod = i % 4;
+                if (mod == 0) {
+                    tpLevel.sendParticles(ParticleTypes.FLAME, rx, ey + 0.55, rz, 3, 0.12, 0.14, 0.12, 0.06);
+                } else if (mod == 1) {
+                    tpLevel.sendParticles(ParticleTypes.GLOW, rx, ey + 0.65, rz, 3, 0.12, 0.14, 0.12, 0.04);
+                } else if (mod == 2) {
+                    tpLevel.sendParticles(ParticleTypes.END_ROD, ex + dx * 0.7, ey + 0.9, ez + dz * 0.7, 0, dx * 0.45, 0.2, dz * 0.45, 1.0);
+                } else {
+                    tpLevel.sendParticles(mossParticle, rx, ey + 0.45, rz, 4, 0.14, 0.14, 0.14, 0.08);
+                }
+            }
+        }
+
+        // เอฟเฟกต์ระเบิดจตุธาตุเสริมตรงจุดหมายปลายทาง
+        tpLevel.sendParticles(ParticleTypes.EXPLOSION_EMITTER, tx, ty + 0.9, tz, 1, 0.0, 0.0, 0.0, 0.0);
+        if (tp.storedDamage > 0.0f) {
+            tpLevel.sendParticles(ParticleTypes.SONIC_BOOM, tx, ty + 1.0, tz, 1, 0.0, 0.0, 0.0, 0.0);
+            tpLevel.sendParticles(ParticleTypes.GUST_EMITTER_LARGE, tx, ty + 0.9, tz, 1, 0.0, 0.0, 0.0, 0.0);
+        }
+
+        // 2) เส้นแสงจตุธาตุเชื่อมระหว่างจุดที่มา -> จุดที่ไป (จำกัดจำนวนจุดไม่เกิน 40 กันแล็กเมื่อวาร์ประยะไกล)
+        Vec3 fromVec = new Vec3(px, py + 0.95, pz);
+        Vec3 toVec = new Vec3(tx, ty + 0.95, tz);
+        Vec3 diff = toVec.subtract(fromVec);
+        double dist = diff.length();
+        if (dist > 0.5) {
+            Vec3 stepDir = diff.normalize();
+            int steps = Math.min(40, Math.max(4, (int) Math.ceil(dist / 0.55)));
+            for (int s = 1; s < steps; s++) {
+                double frac = s / (double) steps;
+                Vec3 pt = fromVec.add(stepDir.scale(dist * frac));
+                int mod = s % 4;
+                if (mod == 0) tpLevel.sendParticles(ParticleTypes.FLAME, pt.x, pt.y, pt.z, 2, 0.1, 0.1, 0.1, 0.02);
+                else if (mod == 1) tpLevel.sendParticles(ParticleTypes.SPLASH, pt.x, pt.y, pt.z, 3, 0.12, 0.12, 0.12, 0.04);
+                else if (mod == 2) tpLevel.sendParticles(ParticleTypes.GUST, pt.x, pt.y, pt.z, 1, 0.1, 0.1, 0.1, 0.01);
+                else tpLevel.sendParticles(mossParticle, pt.x, pt.y, pt.z, 3, 0.12, 0.12, 0.12, 0.04);
+                if (s % 2 == 0) {
+                    tpLevel.sendParticles(ParticleTypes.END_ROD, pt.x, pt.y, pt.z, 1, 0.06, 0.06, 0.06, 0.01);
+                }
+            }
+        }
+
+        tpLevel.playSound(null, px, py, pz, SoundEvents.RESPAWN_ANCHOR_CHARGE, SoundSource.PLAYERS, 0.9f, 1.25f);
+        tpLevel.playSound(null, px, py, pz, SoundEvents.BREEZE_WIND_CHARGE_BURST.value(), SoundSource.PLAYERS, 1.0f, 1.35f);
+        tpLevel.playSound(null, tx, ty, tz, SoundEvents.GENERIC_EXPLODE.value(), SoundSource.PLAYERS, 1.2f, 1.05f);
+        tpLevel.playSound(null, tx, ty, tz, SoundEvents.RESPAWN_ANCHOR_CHARGE, SoundSource.PLAYERS, 1.0f, 1.1f);
+        tpLevel.playSound(null, tx, ty, tz, SoundEvents.BREEZE_WIND_CHARGE_BURST.value(), SoundSource.PLAYERS, 1.15f, 1.2f);
+
+        // เริ่มนับคูลดาวน์แยกเฉพาะสกิล TP 2.25 วิ หลังวาร์ปสำเร็จ
+        TP_COOLDOWN_UNTIL.put(tp.playerId, now + TP_COOLDOWN_TICKS);
+        String healMsg = healAmount >= 0.5f
+            ? String.format(Locale.ROOT, " | ฮีล +%.1f♥", healAmount / 2.0f)
+            : "";
+        sp.sendOverlayMessage(
+            Component.literal(String.format(Locale.ROOT, "✦ Blink! ระเบิด %.1fD%s (CD 2.25 วิ) ✦", burstDamage, healMsg))
+                .withStyle(ChatFormatting.GOLD, ChatFormatting.BOLD)
+        );
+    }
+
+    // เรียกจากฝั่ง Server เมื่อผู้เล่นกดปุ่มวาร์ปกลับทันที (ปุ่ม T)
+    public static void triggerPendingTeleportNow(ServerPlayer sp) {
+        PendingAimTeleport tp = PENDING_AIM_TELEPORTS.get(sp.getUUID());
+        if (tp == null || tp.detonating) {
+            return;
+        }
+        MinecraftServer server = sp.level().getServer();
+        if (server == null || !sp.isAlive() || sp.isSpectator()
+            || !sp.level().dimension().equals(tp.dimension)
+            || !(sp.level() instanceof ServerLevel tpLevel)) {
+            PENDING_AIM_TELEPORTS.remove(sp.getUUID());
+            discardAnchorMarker(server, tp);
+            return;
+        }
+        PENDING_AIM_TELEPORTS.remove(sp.getUUID());
+        executePendingTeleport(server, tpLevel, sp, tp, server.getTickCount());
     }
 
     // เรียกจากฝั่ง Server เมื่อผู้เล่นกดปุ่ม Cancel TP

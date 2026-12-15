@@ -3,6 +3,7 @@ package com.watt;
 import com.mojang.blaze3d.platform.InputConstants;
 import com.watt.Elements;
 import com.watt.network.CancelTpPayload;
+import com.watt.network.TriggerTpPayload;
 
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
@@ -15,6 +16,7 @@ public class ElementsClient implements ClientModInitializer {
 			KeyMapping.Category.register(Elements.id("main"));
 
 	private static KeyMapping cancelTpKey;
+	private static KeyMapping triggerTpKey;
 
 	@Override
 	public void onInitializeClient() {
@@ -25,12 +27,26 @@ public class ElementsClient implements ClientModInitializer {
 				ELEMENTS_CATEGORY
 		));
 
+		triggerTpKey = KeyMappingHelper.registerKeyMapping(new KeyMapping(
+    "key.elements.trigger_tp",
+    InputConstants.Type.KEYBOARD,
+    InputConstants.KEY_T,
+    ELEMENTS_CATEGORY
+));
+
 		ClientTickEvents.END_CLIENT_TICK.register(client -> {
 			while (cancelTpKey.consumeClick()) {
 				if (client.player != null) {
 					ClientPlayNetworking.send(new CancelTpPayload());
 				}
 			}
+
+
+			while (triggerTpKey.consumeClick()) {
+    if (client.player != null) {
+        ClientPlayNetworking.send(new TriggerTpPayload());
+    }
+}
 		});
 	}
 }

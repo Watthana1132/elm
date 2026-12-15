@@ -6,6 +6,7 @@ import org.slf4j.LoggerFactory;
 import com.watt.item.ModItems;
 import com.watt.item.custom.MahabhutaItem;
 import com.watt.network.CancelTpPayload;
+import com.watt.network.TriggerTpPayload;
 
 import net.fabricmc.api.ModInitializer;
 import net.fabricmc.fabric.api.networking.v1.PayloadTypeRegistry;
@@ -28,6 +29,15 @@ public class Elements implements ModInitializer {
 				MahabhutaItem.cancelPendingTeleport(context.player());
 			});
 		});
+
+
+		PayloadTypeRegistry.serverboundPlay().register(TriggerTpPayload.TYPE, TriggerTpPayload.CODEC);
+
+ServerPlayNetworking.registerGlobalReceiver(TriggerTpPayload.TYPE, (payload, context) -> {
+    context.server().execute(() -> {
+        MahabhutaItem.triggerPendingTeleportNow(context.player());
+    });
+});
 
 		LOGGER.info("Hello Fabric world!");
 	}
