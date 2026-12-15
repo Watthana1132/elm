@@ -1,5 +1,7 @@
 package com.watt.item.custom;
 
+import com.watt.transform.ElementalForm;
+import com.watt.transform.ElementalFormManager;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -729,6 +731,9 @@ public class OceanHeartItem extends Item {
         if (!(attacker instanceof Player player) || !(attacker.level() instanceof ServerLevel serverLevel)) {
             return;
         }
+        if (!ElementalFormManager.isTransformedAs(player, ElementalForm.WATER)) {
+            return;
+        }
 
         tryFireSlashWave(serverLevel, player);
         boolean isWet = player.isInWater() || player.isInWaterOrRain();
@@ -884,6 +889,11 @@ public class OceanHeartItem extends Item {
             }
         }
 
+        if (!ElementalFormManager.isTransformedAs(player, ElementalForm.WATER)) {
+            WAS_SWINGING.remove(player.getUUID());
+            return;
+        }
+
         boolean isWet = player.isInWater() || player.isInWaterOrRain();
         boolean isHolding = slot == EquipmentSlot.MAINHAND || slot == EquipmentSlot.OFFHAND;
 
@@ -998,6 +1008,9 @@ public class OceanHeartItem extends Item {
     // ==========================================
     @Override
     public InteractionResult use(Level level, Player player, InteractionHand hand) {
+        if (!ElementalFormManager.isTransformedAs(player, ElementalForm.WATER)) {
+            return InteractionResult.PASS;
+        }
         ItemStack stack = player.getItemInHand(hand);
 
         // สกิล 4 (อัปเกรด): ย่อ + ก้มหน้า (>= 45 องศา) + คลิกขวา -> ธาราชำระล้าง + ฮีล 2 หัวใจ + ผลักศัตรู
@@ -1023,6 +1036,10 @@ public class OceanHeartItem extends Item {
     @Override
     public void onUseTick(Level level, LivingEntity entity, ItemStack stack, int remainingUseDuration) {
         if (!(entity instanceof Player player)) {
+            return;
+        }
+        if (!ElementalFormManager.isTransformedAs(player, ElementalForm.WATER)) {
+            clearLiveCharge(stack);
             return;
         }
 
@@ -1122,6 +1139,10 @@ public class OceanHeartItem extends Item {
         }
 
         clearChargeResistance(player);
+
+        if (!ElementalFormManager.isTransformedAs(player, ElementalForm.WATER)) {
+            return false;
+        }
 
         int usedTicks = getUseDuration(stack, entity) - timeLeft;
         boolean isWet = player.isInWater() || player.isInWaterOrRain();

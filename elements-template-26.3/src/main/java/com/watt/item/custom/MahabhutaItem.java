@@ -1,5 +1,7 @@
 package com.watt.item.custom;
 
+import com.watt.transform.ElementalForm;
+import com.watt.transform.ElementalFormManager;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -1441,6 +1443,10 @@ public class MahabhutaItem extends Item {
     @Override
     public void postHurtEnemy(ItemStack stack, LivingEntity target, LivingEntity attacker) {
         if (attacker instanceof Player player && attacker.level() instanceof ServerLevel serverLevel) {
+            if (!ElementalFormManager.isTransformedAs(player, ElementalForm.MAHABHUTA)) {
+                super.postHurtEnemy(stack, target, attacker);
+                return;
+            }
             tryFireSlashWave(serverLevel, player);
             int hit = HIT_COMBO_COUNT.getOrDefault(player.getUUID(), 0) + 1;
             double x = target.getX();
@@ -1540,6 +1546,11 @@ public class MahabhutaItem extends Item {
             if (!player.isUsingItem()) {
                 clearChargeResistance(player);
             }
+        }
+
+        if (!ElementalFormManager.isTransformedAs(player, ElementalForm.MAHABHUTA)) {
+            WAS_SWINGING.remove(player.getUUID());
+            return;
         }
 
         if (player.isOnFire()) {
@@ -1727,6 +1738,9 @@ public class MahabhutaItem extends Item {
     // ==========================================
     @Override
     public InteractionResult use(Level level, Player player, InteractionHand hand) {
+        if (!ElementalFormManager.isTransformedAs(player, ElementalForm.MAHABHUTA)) {
+            return InteractionResult.PASS;
+        }
         ItemStack stack = player.getItemInHand(hand);
 
         // ย่อ + ก้มหน้า (>= 45°) + คลิกขวา -> ธาราพิสุทธิ์
@@ -1777,6 +1791,10 @@ public class MahabhutaItem extends Item {
     @Override
     public void onUseTick(Level level, LivingEntity entity, ItemStack stack, int remainingUseDuration) {
         if (!(entity instanceof Player player)) {
+            return;
+        }
+        if (!ElementalFormManager.isTransformedAs(player, ElementalForm.MAHABHUTA)) {
+            clearLiveCharge(stack);
             return;
         }
 
@@ -1875,6 +1893,11 @@ public class MahabhutaItem extends Item {
         }
 
         clearChargeResistance(player);
+
+        if (!ElementalFormManager.isTransformedAs(player, ElementalForm.MAHABHUTA)) {
+            AEGIS_DEFLECT_COUNT.remove(player.getUUID());
+            return false;
+        }
 
         int usedTicks = getUseDuration(stack, entity) - timeLeft;
         ElementResonance resonance = getActiveResonance(serverLevel, player);

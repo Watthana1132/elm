@@ -1,5 +1,7 @@
 package com.watt.item.custom;
 
+import com.watt.transform.ElementalForm;
+import com.watt.transform.ElementalFormManager;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -438,6 +440,9 @@ public class TerraCoreItem extends Item {
         if (!(attacker instanceof Player player) || !(attacker.level() instanceof ServerLevel serverLevel)) {
             return;
         }
+        if (!ElementalFormManager.isTransformedAs(player, ElementalForm.EARTH)) {
+            return;
+        }
         tryFireSlashWave(serverLevel, player);
 
         // คอมโบฟัน 3 ฮิต: ค้อนธรณี (Seismic Strike -> +3.5D AOE 3 บล็อก + แปะ Glowing 5 วิ เปิดคอมโบ Shatter Mark / Swap TP)
@@ -593,6 +598,11 @@ public class TerraCoreItem extends Item {
             clearLiveCharge(stack);
         }
 
+        if (!ElementalFormManager.isTransformedAs(player, ElementalForm.EARTH)) {
+            WAS_SWINGING.remove(player.getUUID());
+            return;
+        }
+
         boolean isHolding = slot == EquipmentSlot.MAINHAND || slot == EquipmentSlot.OFFHAND;
 
         // ตรวจจับการฟาดคลิกซ้ายกลางอากาศ (ปล่อยคลื่นดาบพสุธาแนวตัด)
@@ -653,6 +663,9 @@ public class TerraCoreItem extends Item {
     // ==========================================
     @Override
     public InteractionResult use(Level level, Player player, InteractionHand hand) {
+        if (!ElementalFormManager.isTransformedAs(player, ElementalForm.EARTH)) {
+            return InteractionResult.PASS;
+        }
         ItemStack stack = player.getItemInHand(hand);
         double multiplier = player.onGround() ? 1.0 : 0.85;
 
@@ -723,6 +736,10 @@ public class TerraCoreItem extends Item {
     @Override
     public void onUseTick(Level level, LivingEntity entity, ItemStack stack, int remainingUseDuration) {
         if (!(entity instanceof Player player)) {
+            return;
+        }
+        if (!ElementalFormManager.isTransformedAs(player, ElementalForm.EARTH)) {
+            clearLiveCharge(stack);
             return;
         }
 
@@ -827,6 +844,10 @@ public class TerraCoreItem extends Item {
         clearLiveCharge(stack);
 
         if (!(entity instanceof Player player) || !(level instanceof ServerLevel serverLevel)) {
+            return false;
+        }
+
+        if (!ElementalFormManager.isTransformedAs(player, ElementalForm.EARTH)) {
             return false;
         }
 

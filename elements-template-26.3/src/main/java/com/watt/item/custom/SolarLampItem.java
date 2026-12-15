@@ -1,5 +1,7 @@
 package com.watt.item.custom;
 
+import com.watt.transform.ElementalForm;
+import com.watt.transform.ElementalFormManager;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -556,6 +558,9 @@ public class SolarLampItem extends Item {
         if (!(attacker instanceof Player player) || !(attacker.level() instanceof ServerLevel serverLevel)) {
             return;
         }
+        if (!ElementalFormManager.isTransformedAs(player, ElementalForm.FIRE)) {
+            return;
+        }
         if (player.isInWater()) {
             return;
         }
@@ -691,6 +696,11 @@ public class SolarLampItem extends Item {
             if (!player.isUsingItem()) {
                 clearChargeResistance(player);
             }
+        }
+
+        if (!ElementalFormManager.isTransformedAs(player, ElementalForm.FIRE)) {
+            WAS_SWINGING.remove(player.getUUID());
+            return;
         }
 
         boolean isHolding = slot == EquipmentSlot.MAINHAND || slot == EquipmentSlot.OFFHAND;
@@ -836,6 +846,9 @@ public class SolarLampItem extends Item {
     // ==========================================
     @Override
     public InteractionResult use(Level level, Player player, InteractionHand hand) {
+        if (!ElementalFormManager.isTransformedAs(player, ElementalForm.FIRE)) {
+            return InteractionResult.PASS;
+        }
         // ล็อกสกิลเฉพาะตอนจมน้ำ (ตอนฝนตกยังใช้ได้ด้วยพลัง 70%)
         if (player.isInWater()) {
             return InteractionResult.PASS;
@@ -878,6 +891,10 @@ public class SolarLampItem extends Item {
     @Override
     public void onUseTick(Level level, LivingEntity entity, ItemStack stack, int remainingUseDuration) {
         if (!(entity instanceof Player player)) {
+            return;
+        }
+        if (!ElementalFormManager.isTransformedAs(player, ElementalForm.FIRE)) {
+            clearLiveCharge(stack);
             return;
         }
 
@@ -974,6 +991,11 @@ public class SolarLampItem extends Item {
         }
 
         clearChargeResistance(player);
+
+        if (!ElementalFormManager.isTransformedAs(player, ElementalForm.FIRE)) {
+            AURA_DEFLECT_COUNT.remove(player.getUUID());
+            return false;
+        }
 
         if (player.isInWater()) {
             AURA_DEFLECT_COUNT.remove(player.getUUID());

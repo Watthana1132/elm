@@ -1,5 +1,7 @@
 package com.watt.item.custom;
 
+import com.watt.transform.ElementalForm;
+import com.watt.transform.ElementalFormManager;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -533,6 +535,9 @@ public class TheBreathItem extends Item {
         if (!(attacker instanceof Player player) || !(attacker.level() instanceof ServerLevel serverLevel)) {
             return;
         }
+        if (!ElementalFormManager.isTransformedAs(player, ElementalForm.WIND)) {
+            return;
+        }
 
         tryFireSlashWave(serverLevel, player);
         int hitCount = HIT_COMBO_COUNT.getOrDefault(player.getUUID(), 0) + 1;
@@ -674,6 +679,11 @@ public class TheBreathItem extends Item {
             }
         }
 
+        if (!ElementalFormManager.isTransformedAs(player, ElementalForm.WIND)) {
+            WAS_SWINGING.remove(player.getUUID());
+            return;
+        }
+
         boolean isHolding = slot == EquipmentSlot.MAINHAND || slot == EquipmentSlot.OFFHAND;
 
         // ตรวจจับการฟาดคลิกซ้ายกลางอากาศ (ปล่อยคลื่นดาบลมแนวตัด)
@@ -746,6 +756,9 @@ public class TheBreathItem extends Item {
     // ==========================================
     @Override
     public InteractionResult use(Level level, Player player, InteractionHand hand) {
+        if (!ElementalFormManager.isTransformedAs(player, ElementalForm.WIND)) {
+            return InteractionResult.PASS;
+        }
         ItemStack stack = player.getItemInHand(hand);
         double multiplier = !player.onGround() ? 1.15 : 1.0;
 
@@ -798,6 +811,10 @@ public class TheBreathItem extends Item {
     @Override
     public void onUseTick(Level level, LivingEntity entity, ItemStack stack, int remainingUseDuration) {
         if (!(entity instanceof Player player)) {
+            return;
+        }
+        if (!ElementalFormManager.isTransformedAs(player, ElementalForm.WIND)) {
+            clearLiveCharge(stack);
             return;
         }
 
@@ -878,6 +895,11 @@ public class TheBreathItem extends Item {
         }
 
         clearChargeResistance(player);
+
+        if (!ElementalFormManager.isTransformedAs(player, ElementalForm.WIND)) {
+            DEFLECT_COUNT.remove(player.getUUID());
+            return false;
+        }
 
         int usedTicks = getUseDuration(stack, entity) - timeLeft;
         double multiplier = !player.onGround() ? 1.15 : 1.0;
