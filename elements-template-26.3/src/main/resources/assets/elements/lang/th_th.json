@@ -3,5 +3,9 @@
   "item.elements.ocean_heart": "§b§lคงคา",
   "item.elements.the_breath": "§f§lวายุ",
   "item.elements.solar_lamp": "§6§lมหาอัคคี",
-  "item.elements.mahabhuta": "§a§lจ§b§lตุ§f§lร§6§lเทพ"
+  "item.elements.mahabhuta": "§a§lจ§b§lตุ§f§lร§6§lเทพ",
+  "key.category.elements.keys": "Elements Mod",
+  "key.elements.cancel_tp": "ยกเลิกหมุด",
+  "key.elements.trigger_tp": "จุติ!",
+  "key.elements.transform": "แปลงร่างเทพ"
 }

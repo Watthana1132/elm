@@ -3,8 +3,9 @@
   "item.elements.ocean_heart": "§b§lKongKa",
   "item.elements.the_breath": "§f§lWayu",
   "item.elements.solar_lamp": "§6§lMaha'aCKy",
-  "item.elements.mahabhuta": "§a§lJa§b§ltu§f§lra§6§lthep"
-  ,"key.category.elements.main": "Elements Mod",
+  "item.elements.mahabhuta": "§a§lJa§b§ltu§f§lra§6§lthep",
+  "key.category.elements.keys": "Elements Mod",
+  "key.category.elements.main": "Elements Mod",
   "key.elements.cancel_tp": "Cancel Mahabhuta Teleport",
   "key.elements.trigger_tp": "Blink!",
   "key.elements.transform": "Transform"
