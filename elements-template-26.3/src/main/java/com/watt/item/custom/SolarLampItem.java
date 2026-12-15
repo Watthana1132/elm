@@ -1,7 +1,5 @@
 package com.watt.item.custom;
 
-import com.watt.transform.ElementalForm;
-import com.watt.transform.ElementalFormManager;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -11,6 +9,9 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Consumer;
+
+import com.watt.transform.ElementalForm;
+import com.watt.transform.ElementalFormManager;
 
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
@@ -865,14 +866,14 @@ public class SolarLampItem extends Item {
         // สกิลพุ่งทะลวงเพลิง / อุกกาบาตอัคนี: คลิกขวา + วิ่ง (sprinting) + ไม่ได้กดย่อ (!isShiftKeyDown)
         // ต้องทำงานทันทีใน use() ก่อน startUsingItem() จะไปยกเลิกสถานะ sprinting ของผู้เล่น
         // สูง < 3 บล็อก -> พุ่งทะลวงเพลิง (Flame Dash) | สูง >= 3 บล็อก -> อุกกาบาตอัคนี (Meteor Slam)
-        if (player.isSprinting() && !player.isShiftKeyDown() && !(player.getXRot() >= 35.0F)) {
+        if (player.isSprinting() && !(player.getXRot() >= 35.0F)) {
             boolean highInAir = isHighAboveGround(level, player, 3.0);
             if (level instanceof ServerLevel serverLevel) {
                 ItemStack stack = player.getItemInHand(hand);
                 double multiplier = getPowerMultiplier(serverLevel, player);
                 if (highInAir) {
                     startMeteorSlam(serverLevel, player, stack, multiplier);
-                } else {
+                } else if (!player.isShiftKeyDown()) {
                     castFlameDash(serverLevel, player, stack, multiplier);
                 }
             }
