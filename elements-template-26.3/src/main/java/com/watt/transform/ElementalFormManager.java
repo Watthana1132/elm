@@ -1,15 +1,11 @@
 package com.watt.transform;
 
-import java.util.Map;
-import java.util.UUID;
-import java.util.concurrent.ConcurrentHashMap;
-
 import com.watt.item.custom.MahabhutaItem;
 import com.watt.item.custom.OceanHeartItem;
 import com.watt.item.custom.SolarLampItem;
 import com.watt.item.custom.TerraCoreItem;
 import com.watt.item.custom.TheBreathItem;
-
+import net.fabricmc.fabric.api.entity.event.v1.ServerLivingEntityEvents;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
 import net.fabricmc.fabric.api.networking.v1.PayloadTypeRegistry;
 import net.fabricmc.fabric.api.networking.v1.PlayerLookup;
@@ -24,6 +20,10 @@ import net.minecraft.sounds.SoundSource;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
+
+import java.util.Map;
+import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 
 public class ElementalFormManager {
     private static final Map<UUID, ElementalForm> ACTIVE_FORMS = new ConcurrentHashMap<>();
@@ -89,6 +89,13 @@ public class ElementalFormManager {
             );
         });
 
+        // รีเซ็ตร่างกลับค่า Default ทันทีเมื่อผู้เล่นตาย
+        ServerLivingEntityEvents.AFTER_DEATH.register((entity, damageSource) -> {
+            if (entity instanceof ServerPlayer player) {
+                resetFormOnDeath(player);
+            }
+        });
+
         // ล้างสถานะเมื่อผู้เล่นออกจากเซิร์ฟเวอร์
         ServerPlayConnectionEvents.DISCONNECT.register((handler, server) -> {
             UUID uuid = handler.player.getUUID();
@@ -107,6 +114,12 @@ public class ElementalFormManager {
             for (ServerPlayer player : server.getPlayerList().getPlayers()) {
                 ElementalForm form = getForm(player);
                 if (form == ElementalForm.NONE) continue;
+
+                // กันเหนียวอีกชั้น: ถ้าผู้เล่นตายหรือกำลังจะตาย ให้รีเซ็ตร่างทันที
+                if (!player.isAlive() || player.isDeadOrDying()) {
+                    resetFormOnDeath(player);
+                    continue;
+                }
 
                 if (player.tickCount % 2 == 0) {
                     ServerLevel level = player.level();
@@ -127,7 +140,16 @@ public class ElementalFormManager {
         });
     }
 
+    private static void resetFormOnDeath(ServerPlayer player) {
+        ElementalForm current = getForm(player);
+        if (current == ElementalForm.NONE) return;
+        setFormAndSync(player, ElementalForm.NONE);
+        spawnDetransformBurst(player.level(), player, current, true);
+    }
+
     private static void toggleTransform(ServerPlayer player) {
+        if (!player.isAlive() || player.isDeadOrDying()) return;
+
         ElementalForm current = getForm(player);
         ElementalForm weaponForm = getFormForWeapon(player.getMainHandItem());
         ServerLevel level = player.level();
@@ -209,7 +231,6 @@ public class ElementalFormManager {
         double y = player.getY() + 1.0;
         double z = player.getZ();
 
-        // วงควันสลายพลัง + อนุภาคธาตุเดิมกระจายหายไปในอากาศ
         level.sendParticles(ParticleTypes.POOF, x, y, z, 22, 0.45, 0.65, 0.45, 0.08);
         for (int i = 0; i < 28; i++) {
             double a = (Math.PI * 2 * i) / 28.0;
