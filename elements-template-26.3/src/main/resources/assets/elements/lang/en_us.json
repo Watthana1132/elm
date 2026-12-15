@@ -6,5 +6,6 @@
   "item.elements.mahabhuta": "§a§lJa§b§ltu§f§lra§6§lthep"
   ,"key.category.elements.main": "Elements Mod",
   "key.elements.cancel_tp": "Cancel Mahabhuta Teleport",
-  "key.elements.trigger_tp": "Blink!"
+  "key.elements.trigger_tp": "Blink!",
+  "key.elements.transform": "Transform"
 }

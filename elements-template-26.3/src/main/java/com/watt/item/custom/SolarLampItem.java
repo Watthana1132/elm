@@ -47,6 +47,7 @@ import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
 
+
 public class SolarLampItem extends Item {
     // สีหลอดชาร์จ (ธีมธาตุไฟ: อาณาเขตเพลิงส้ม -> แดง / ฝนอุกกาบาตเหลือง -> แดงเข้ม)
     private static final int COLOR_FIRE_FULL = 0xFF9900;

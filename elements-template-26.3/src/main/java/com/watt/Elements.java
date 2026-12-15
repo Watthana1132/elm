@@ -22,6 +22,8 @@ public class Elements implements ModInitializer {
 	public void onInitialize() {
 		ModItems.initialize();
 
+		com.watt.transform.ElementalFormManager.registerServer();
+
 		// ลงทะเบียน Packet ยกเลิก TP (Client -> Server)
 		PayloadTypeRegistry.serverboundPlay().register(CancelTpPayload.TYPE, CancelTpPayload.CODEC);
 		ServerPlayNetworking.registerGlobalReceiver(CancelTpPayload.TYPE, (payload, context) -> {

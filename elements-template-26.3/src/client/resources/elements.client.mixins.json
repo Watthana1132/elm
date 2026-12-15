@@ -3,7 +3,8 @@
 	"package": "com.watt.client.mixin",
 	"compatibilityLevel": "JAVA_25",
 	"client": [
-		"ExampleClientMixin"
+		"ExampleClientMixin",
+		"PlayerSkinMixin"
 	],
 	"injectors": {
 		"defaultRequire": 1
