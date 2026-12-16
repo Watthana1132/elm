@@ -69,6 +69,8 @@ import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
+import com.watt.anim.SkillAnim;
+import com.watt.anim.SkillAnimManager;
 
 public class MahabhutaItem extends Item {
     // โหมดพ้องธาตุตามสภาพแวดล้อม (Elemental Resonance)

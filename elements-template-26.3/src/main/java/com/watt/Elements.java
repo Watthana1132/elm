@@ -21,6 +21,7 @@ public class Elements implements ModInitializer {
 	@Override
 	public void onInitialize() {
 		ModItems.initialize();
+		com.watt.anim.SkillAnimManager.registerServer();
 
 		com.watt.transform.ElementalFormManager.registerServer();
 

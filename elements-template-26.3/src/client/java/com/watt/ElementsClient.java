@@ -70,5 +70,15 @@ public class ElementsClient implements ClientModInitializer {
                     context.client().execute(() -> ElementalFormManager.setClientForm(payload.playerUuid(), form));
                 }
         );
+        ClientPlayNetworking.registerGlobalReceiver(
+        com.watt.anim.SkillAnimPayload.TYPE,
+        (payload, context) -> context.client().execute(() ->
+                com.watt.anim.SkillAnimManager.setClientAnim(
+                        payload.entityId(),
+                        payload.animOrdinal(),
+                        payload.durationTicks()
+                )
+        )
+);
     }
 }
