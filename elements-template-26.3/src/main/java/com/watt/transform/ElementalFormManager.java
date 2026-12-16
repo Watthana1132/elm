@@ -1,5 +1,8 @@
 package com.watt.transform;
 
+
+import com.watt.anim.SkillAnim;
+import com.watt.anim.SkillAnimManager;
 import com.watt.item.custom.MahabhutaItem;
 import com.watt.item.custom.OceanHeartItem;
 import com.watt.item.custom.SolarLampItem;
@@ -190,6 +193,7 @@ public class ElementalFormManager {
 
     // เอฟเฟกต์ระเบิดพลังตอนแปลงร่าง (ตามแต่ละธาตุ)
     private static void spawnTransformBurst(ServerLevel level, ServerPlayer player, ElementalForm form) {
+        SkillAnimManager.play(player, SkillAnim.SUMMON_RAISE);
         double x = player.getX();
         double y = player.getY() + 1.0;
         double z = player.getZ();

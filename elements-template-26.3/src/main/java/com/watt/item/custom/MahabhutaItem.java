@@ -1951,6 +1951,7 @@ public class MahabhutaItem extends Item {
     // ==================== สกิลใหม่: พุ่งทะลวงจตุธาตุ (Primal Dash — วิ่ง + คลิกขวา ไม่ย่อ ไม่ก้มพื้น สูง < 3 บล็อก) ====================
     // รวมความคล่องตัวจาก Wind Dash + พลังทะลวงจาก Flame Dash + Riptide Dash + Shatter Mark แปรผันตามธาตุนำ!
     private boolean castPrimalDash(ServerLevel serverLevel, Player player, ItemStack stack, ElementResonance resonance) {
+        SkillAnimManager.play(player, SkillAnim.DASH_THRUST);
         Vec3 look = player.getLookAngle();
         Vec3 horizLook = new Vec3(look.x, 0.0, look.z);
         horizLook = horizLook.lengthSqr() > 1.0E-4 ? horizLook.normalize() : new Vec3(0, 0, 1);
@@ -2088,6 +2089,7 @@ public class MahabhutaItem extends Item {
 
     // ==================== สกิล: จตุธาตุระเบิด 8 ทิศ (ก้มหน้ากลางอากาศ สูง < 3 บล็อก — 10-15D) ====================
     private boolean castLowAirElementalNova(ServerLevel serverLevel, Player player, ItemStack stack, double heightAboveGround) {
+        SkillAnimManager.play(player, SkillAnim.SLAM_IMPACT);
         double radius = 7.5;
         float heightRatio = (float) Math.clamp(heightAboveGround / 3.0, 0.0, 1.0);
         float damage = 10.0F + heightRatio * 5.0F; // 10.0 - 15.0D
@@ -2187,6 +2189,7 @@ public class MahabhutaItem extends Item {
 
     // ==================== ระเบิดสวนกลับของสกิล 3: ม่านมหาภูต (Counter Burst 6-12D + โบนัสปัดกระสุน สูงสุด 20D) ====================
     private void triggerPrimalAegisBurst(ServerLevel serverLevel, Player player, int usedTicks, ElementResonance resonance) {
+        SkillAnimManager.play(player, SkillAnim.CAST_THRUST);
         float holdRatio = Math.clamp((usedTicks - 8.0F) / 70.0F, 0.0F, 1.0F);
         int deflected = AEGIS_DEFLECT_COUNT.getOrDefault(player.getUUID(), 0);
         AEGIS_DEFLECT_COUNT.remove(player.getUUID());
@@ -2250,6 +2253,7 @@ public class MahabhutaItem extends Item {
 
     // ==================== สกิลกลางอากาศ (เงยหน้าฟ้า): Riptide Air Dash (6.5D, Air Crit +50%) ====================
     private boolean castAirDash(ServerLevel serverLevel, Player player, ItemStack stack) {
+        SkillAnimManager.play(player, SkillAnim.DASH_THRUST);
         Vec3 lookDir = player.getLookAngle().normalize();
         double thrust = 1.65;
 
@@ -2294,6 +2298,7 @@ public class MahabhutaItem extends Item {
 
     // ==================== สกิล 1A: ศรจตุธาตุแปรผัน (Resonant Solar Orb + WindCharge + ท่าเสริมตามธาตุนำ) ====================
     private void castElementalBarrage(ServerLevel serverLevel, Player player, ItemStack stack, Vec3 lookVec, ElementResonance resonance) {
+        SkillAnimManager.play(player, SkillAnim.CAST_THRUST);
         double sx = player.getX() + lookVec.x * 0.7;
         double sy = player.getEyeY() - 0.1 + lookVec.y * 0.7;
         double sz = player.getZ() + lookVec.z * 0.7;
@@ -2345,6 +2350,7 @@ public class MahabhutaItem extends Item {
 
     // ==================== สกิล 1B: ระเบิดดีดตัวจตุธาตุแปรผันตามธาตุนำ (ก้มเล็งพื้น + คลิกขวา) ====================
     private void castPrimalLaunch(ServerLevel serverLevel, Player player, ItemStack stack, Vec3 hitPos, Vec3 lookVec, ElementResonance resonance) {
+        SkillAnimManager.play(player, SkillAnim.LEAP_LAUNCH);
         boolean groundedLaunch = player.onGround();
 
         Vec3 opposite = lookVec.scale(-1.0);
@@ -2391,6 +2397,7 @@ public class MahabhutaItem extends Item {
 
     // ==================== สกิล 2: มหาอุกกาบาตธรณี (ค้อน AOE 12-40D + หมุน 45 ticks + เพลิงรอบจุดตก + ท่าเสริมตามธาตุนำ!) ====================
     private boolean startCataclysmDrop(ServerLevel serverLevel, Player player, ItemStack stack, ElementResonance resonance) {
+        SkillAnimManager.play(player, SkillAnim.DIVE_HOLD);
         Vec3 look = player.getLookAngle().normalize();
         double diveY = Math.min(look.y, -0.60);
         Vec3 diveDir = new Vec3(look.x, diveY, look.z).normalize();
@@ -2412,6 +2419,7 @@ public class MahabhutaItem extends Item {
     }
 
     private void triggerCataclysmDropImpact(ServerLevel serverLevel, Player player, double startY, ElementResonance resonance) {
+        SkillAnimManager.play(player, SkillAnim.SLAM_IMPACT);
         double dropHeight = Math.max(0.0, startY - player.getY());
 
         // คำนวณดาเมจแบบค้อน AOE บาลานซ์ที่ 12.0D - 40.0D (แกร่งกว่าดาบเดี่ยว ~50% ไม่หลุดสเกล):
@@ -2670,6 +2678,7 @@ public class MahabhutaItem extends Item {
 
     // ==================== สกิล 4: ธาราพิสุทธิ์ (ย่อ + ก้มหน้า >= 45° + คลิกขวา) ====================
     private void castNirvanaCleanse(ServerLevel serverLevel, Player player, ItemStack stack) {
+        SkillAnimManager.play(player, SkillAnim.SLAM_IMPACT);
         player.clearFire();
         player.heal(6.0f);
 
@@ -2759,6 +2768,7 @@ public class MahabhutaItem extends Item {
 
     // ==================== สกิล 5: ปะทุจตุธาตุ + วาร์ปพสุธาตามจุดที่เล็ง (ย่อ + คลิกขวาปล่อยไว) ====================
     private boolean castResonanceDetonate(ServerLevel serverLevel, Player player, ItemStack stack, ElementResonance resonance) {
+        SkillAnimManager.play(player, SkillAnim.SUMMON_RAISE);
         double radius = 9.0;
         AABB area = player.getBoundingBox().inflate(radius);
         List<LivingEntity> targets = serverLevel.getEntitiesOfClass(
@@ -2855,6 +2865,7 @@ public class MahabhutaItem extends Item {
 
     // ==================== สกิล 6 [ULTIMATE]: มหาภูตพิโรธ (ย่อ + ค้าง 3 วิ) ====================
     private void castMahabhutaJudgment(ServerLevel serverLevel, Player player, ItemStack stack) {
+        SkillAnimManager.play(player, SkillAnim.SUMMON_RAISE);
         Vec3 look = player.getLookAngle();
         Vec3 horizLook = new Vec3(look.x, 0.0, look.z);
         horizLook = horizLook.lengthSqr() > 1.0E-4 ? horizLook.normalize() : new Vec3(0, 0, 1);
@@ -2896,6 +2907,7 @@ public class MahabhutaItem extends Item {
                                                PendingAimTeleport tp, long now) {
         tp.detonating = true;
         discardAnchorMarker(server, tp);
+        SkillAnimManager.play(sp, SkillAnim.TELEPORT_SNAP);
 
         double px = sp.getX(), py = sp.getY(), pz = sp.getZ();
         double tx = tp.targetX, ty = tp.targetY, tz = tp.targetZ;
