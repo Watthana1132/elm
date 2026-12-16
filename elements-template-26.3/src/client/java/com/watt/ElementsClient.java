@@ -1,9 +1,12 @@
 package com.watt;
 
 import com.mojang.blaze3d.platform.InputConstants;
+import com.watt.network.CancelTpPayload;
+import com.watt.network.TriggerTpPayload;
 import com.watt.transform.ElementalForm;
 import com.watt.transform.ElementalFormManager;
 import com.watt.transform.TransformPackets;
+
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.keymapping.v1.KeyMappingHelper;
@@ -14,7 +17,10 @@ import net.minecraft.resources.Identifier;
 public class ElementsClient implements ClientModInitializer {
     private static final KeyMapping.Category ELEMENTS_CATEGORY =
             KeyMapping.Category.register(Identifier.fromNamespaceAndPath("elements", "keys"));
+
     private static KeyMapping transformKey;
+    private static KeyMapping cancelTpKey;
+    private static KeyMapping triggerTpKey;
 
     @Override
     public void onInitializeClient() {
@@ -25,12 +31,32 @@ public class ElementsClient implements ClientModInitializer {
                 ELEMENTS_CATEGORY
         ));
 
-        // ตรวจจับการกดปุ่ม X แล้วส่งคำขอไปที่ Server
+        cancelTpKey = KeyMappingHelper.registerKeyMapping(new KeyMapping(
+                "key.elements.cancel_tp",
+                InputConstants.Type.KEYBOARD,
+                InputConstants.KEY_C,
+                ELEMENTS_CATEGORY
+        ));
+
+        triggerTpKey = KeyMappingHelper.registerKeyMapping(new KeyMapping(
+                "key.elements.trigger_tp",
+                InputConstants.Type.KEYBOARD,
+                InputConstants.KEY_V,
+                ELEMENTS_CATEGORY
+        ));
+
+        // ตรวจจับการกดปุ่มทั้งหมดแล้วส่ง Packet ไปที่ Server
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
+            if (client.player == null) return;
+
             while (transformKey.consumeClick()) {
-                if (client.player != null) {
-                    ClientPlayNetworking.send(new TransformPackets.TransformRequestPayload());
-                }
+                ClientPlayNetworking.send(new TransformPackets.TransformRequestPayload());
+            }
+            while (cancelTpKey.consumeClick()) {
+                ClientPlayNetworking.send(new CancelTpPayload());
+            }
+            while (triggerTpKey.consumeClick()) {
+                ClientPlayNetworking.send(new TriggerTpPayload());
             }
         });
 
