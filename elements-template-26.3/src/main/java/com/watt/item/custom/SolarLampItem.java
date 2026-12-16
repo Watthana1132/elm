@@ -1236,7 +1236,7 @@ public class SolarLampItem extends Item {
         }
 
         // เสียง + วงแหวนเพลิงขยายออก 2 ชั้น
-        SkillAnimManager.play(player, SkillAnim.SUMMON_RAISE);
+        SkillAnimManager.play(player, SkillAnim.FIRE_SKY_CALL);
         serverLevel.playSound(null, player.getX(), player.getY(), player.getZ(),
             SoundEvents.BLAZE_SHOOT, SoundSource.PLAYERS, 1.4f, 0.85f);
         serverLevel.playSound(null, player.getX(), player.getY(), player.getZ(),
@@ -1352,7 +1352,7 @@ public class SolarLampItem extends Item {
 
     // ==================== สกิล 4: ฝนอุกกาบาต (ย่อ + ค้าง 2.5 วิ — ล็อคเป้าศัตรู + สุ่มปูพรม + Slow II/Wither II 3 วิ + โบนัสระเบิดไฟ) ====================
     private void castInfernoRain(ServerLevel serverLevel, Player player, ItemStack stack, double multiplier) {
-        SkillAnimManager.play(player, SkillAnim.SUMMON_RAISE);
+        SkillAnimManager.play(player, SkillAnim.FIRE_SKY_CALL);
         int maxLockTargets = 8;     // ล็อคศัตรูสูงสุดกี่ตัว
         int meteorsPerTarget = 2;   // ลงใส่ศัตรูที่ล็อคตัวละกี่ลูก
         int randomMeteorCount = 20; // ลูกไฟสุ่มปูพรมกี่ลูก

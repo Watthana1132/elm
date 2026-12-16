@@ -1354,7 +1354,7 @@ public class OceanHeartItem extends Item {
 
     // ==================== สกิลใหม่: ย่อ + คลิกขวาปล่อยไว (ไม่เล็งเป้า) -> ม่านวารีสะท้อน (Aqua Barrier) 3 วิ ====================
     private boolean castAquaBarrier(ServerLevel serverLevel, Player player, ItemStack stack, double multiplier) {
-        SkillAnimManager.play(player, SkillAnim.SUMMON_RAISE);
+        SkillAnimManager.play(player, SkillAnim.WATER_GRACE_SURGE);
         long now = serverLevel.getServer().getTickCount();
         ACTIVE_AQUA_BARRIERS.put(
             player.getUUID(),
@@ -1400,7 +1400,7 @@ public class OceanHeartItem extends Item {
 
     // ==================== สกิล 1: พายุน้ำวน (Maelstrom — ดูดศัตรู 8 บล็อก 3 วิ + ตัดอากาศ + ระเบิดปิดฉาก 6.0D) ====================
     private void castMaelstrom(ServerLevel serverLevel, Player player, ItemStack stack, double multiplier) {
-        SkillAnimManager.play(player, SkillAnim.SUMMON_RAISE);
+        SkillAnimManager.play(player, SkillAnim.WATER_GRACE_SURGE);
         Vec3 look = player.getLookAngle();
         Vec3 horizLook = new Vec3(look.x, 0.0, look.z);
         horizLook = horizLook.lengthSqr() > 1.0E-4 ? horizLook.normalize() : new Vec3(0, 0, 1);
@@ -1592,7 +1592,7 @@ public class OceanHeartItem extends Item {
 
     // ==================== สกิลชาร์จ: ระเบิดวารี — กดค้าง 2.5 วิ ระเบิดรอบตัว 8 บล็อก (CD 3 วิ) ====================
     private void castTidalBlast(ServerLevel serverLevel, Player player, ItemStack stack, double multiplier) {
-        SkillAnimManager.play(player, SkillAnim.SUMMON_RAISE);
+        SkillAnimManager.play(player, SkillAnim.WATER_GRACE_SURGE);
         double radius = 8.0 * multiplier;
         float damage = (float) (8.0 * multiplier);
         int effectTicks = (int) Math.round(60 * multiplier);
@@ -1665,7 +1665,7 @@ public class OceanHeartItem extends Item {
 
     // ==================== สกิล 4 (อัปเกรด): ย่อ + ก้มหน้า (>= 45°) + คลิกขวา -> ธาราชำระล้าง + ฮีล 2 หัวใจ + ผลักศัตรู ====================
     private void castSacredCleanse(ServerLevel serverLevel, Player player, ItemStack stack) {
-        SkillAnimManager.play(player, SkillAnim.SLAM_IMPACT);
+        SkillAnimManager.play(player, SkillAnim.WATER_GRACE_SURGE);
         BlockPos pos = player.blockPosition();
 
         player.clearFire();

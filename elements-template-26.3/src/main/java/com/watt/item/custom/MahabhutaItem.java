@@ -2678,7 +2678,7 @@ public class MahabhutaItem extends Item {
 
     // ==================== สกิล 4: ธาราพิสุทธิ์ (ย่อ + ก้มหน้า >= 45° + คลิกขวา) ====================
     private void castNirvanaCleanse(ServerLevel serverLevel, Player player, ItemStack stack) {
-        SkillAnimManager.play(player, SkillAnim.SLAM_IMPACT);
+        SkillAnimManager.play(player, SkillAnim.WATER_GRACE_SURGE);
         player.clearFire();
         player.heal(6.0f);
 
@@ -2768,7 +2768,7 @@ public class MahabhutaItem extends Item {
 
     // ==================== สกิล 5: ปะทุจตุธาตุ + วาร์ปพสุธาตามจุดที่เล็ง (ย่อ + คลิกขวาปล่อยไว) ====================
     private boolean castResonanceDetonate(ServerLevel serverLevel, Player player, ItemStack stack, ElementResonance resonance) {
-        SkillAnimManager.play(player, SkillAnim.SUMMON_RAISE);
+        SkillAnimManager.play(player, SkillAnim.EARTH_STOMP_SUMMON);
         double radius = 9.0;
         AABB area = player.getBoundingBox().inflate(radius);
         List<LivingEntity> targets = serverLevel.getEntitiesOfClass(
@@ -2865,7 +2865,7 @@ public class MahabhutaItem extends Item {
 
     // ==================== สกิล 6 [ULTIMATE]: มหาภูตพิโรธ (ย่อ + ค้าง 3 วิ) ====================
     private void castMahabhutaJudgment(ServerLevel serverLevel, Player player, ItemStack stack) {
-        SkillAnimManager.play(player, SkillAnim.SUMMON_RAISE);
+        SkillAnimManager.play(player, SkillAnim.TRANSFORM_ASCEND);
         Vec3 look = player.getLookAngle();
         Vec3 horizLook = new Vec3(look.x, 0.0, look.z);
         horizLook = horizLook.lengthSqr() > 1.0E-4 ? horizLook.normalize() : new Vec3(0, 0, 1);

@@ -1022,7 +1022,7 @@ public class TheBreathItem extends Item {
 
     // ==================== สกิลใหม่: ย่อ + คลิกขวาปล่อยไว -> สุญญากาศรวบเวหา (ดูดรวม + ยกลอยค้าง Setup Air Crit!) ====================
     private boolean castVacuumLift(ServerLevel serverLevel, Player player, ItemStack stack, double multiplier) {
-        SkillAnimManager.play(player, SkillAnim.SUMMON_RAISE);
+        SkillAnimManager.play(player, SkillAnim.WIND_WHIRL_SPIN);
         Vec3 eyePos = player.getEyePosition();
         Vec3 look = player.getLookAngle().normalize();
         Vec3 horizLook = new Vec3(look.x, 0.0, look.z);
@@ -1278,7 +1278,7 @@ public class TheBreathItem extends Item {
 
     // ==================== สกิลอัลติ: พายุหมุนพระพาย (ย่อ + ค้าง 2.5 วิ) ====================
     private void castTempestTornado(ServerLevel serverLevel, Player player, ItemStack stack, double multiplier) {
-        SkillAnimManager.play(player, SkillAnim.SUMMON_RAISE);
+        SkillAnimManager.play(player, SkillAnim.WIND_WHIRL_SPIN);
         Vec3 look = player.getLookAngle();
         Vec3 horizLook = new Vec3(look.x, 0.0, look.z);
         horizLook = horizLook.lengthSqr() > 1.0E-4 ? horizLook.normalize() : new Vec3(0, 0, 1);
@@ -1400,7 +1400,7 @@ public class TheBreathItem extends Item {
 
         serverLevel.playSound(null, player.getX(), player.getY(), player.getZ(),
             SoundEvents.BREEZE_WIND_CHARGE_BURST.value(), SoundSource.PLAYERS, 1.2f, 1.0f);
-        SkillAnimManager.play(player, SkillAnim.CAST_THRUST);
+        SkillAnimManager.play(player, SkillAnim.WIND_WHIRL_SPIN);
         serverLevel.sendParticles(ParticleTypes.GUST_EMITTER_SMALL, player.getX(), player.getY() + 1.0, player.getZ(), 6, 1.5, 0.5, 1.5, 0.1);
 
         int witherTicks = (int) Math.round(40 * multiplier);

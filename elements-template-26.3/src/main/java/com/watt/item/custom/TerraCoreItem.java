@@ -1081,7 +1081,7 @@ public class TerraCoreItem extends Item {
         }
 
         int effectTicks = (int) Math.round(60 * multiplier);
-        SkillAnimManager.play(player, SkillAnim.SUMMON_RAISE);
+        SkillAnimManager.play(player, SkillAnim.EARTH_STOMP_SUMMON);
 
         serverLevel.playSound(null, player.getX(), player.getY(), player.getZ(),
             SoundEvents.CREAKING_ATTACK, SoundSource.PLAYERS, 1.0f, 1.0f);
@@ -1130,7 +1130,7 @@ public class TerraCoreItem extends Item {
         }
 
         int glowDuration = (int) Math.round(140 * multiplier);
-        SkillAnimManager.play(player, SkillAnim.SUMMON_RAISE);
+        SkillAnimManager.play(player, SkillAnim.EARTH_STOMP_SUMMON);
 
         serverLevel.playSound(null, player.getX(), player.getY(), player.getZ(),
             SoundEvents.RESPAWN_ANCHOR_DEPLETE, SoundSource.PLAYERS, 1.2f, 1.0f);
@@ -1355,7 +1355,7 @@ public class TerraCoreItem extends Item {
 
     // ==================== สกิล 5 (ท่าไม้ตาย): ย่อ + ค้าง 0.6-4 วิ (เสกเขี้ยวล็อกเป้า + Shatter Mark + คลื่น 1/4/8 ทิศ + ซ้ำด้วยคลื่นหยดน้ำ) ====================
     private void castUltimateFangs(ServerLevel serverLevel, Player player, ItemStack stack, double multiplier, int usedTicks) {
-        SkillAnimManager.play(player, SkillAnim.SUMMON_RAISE);
+        SkillAnimManager.play(player, SkillAnim.EARTH_STOMP_SUMMON);
         double progress = Math.clamp((usedTicks - 12.0) / 68.0, 0.0, 1.0);
 
         int directions;
@@ -1480,7 +1480,7 @@ public class TerraCoreItem extends Item {
 
     // ==================== สกิล 6: ย่อ + คลิกขวาปล่อยไว -> คลื่นวงแหวนคมเขี้ยวแบบหยดน้ำ (แผ่เป็นวงกลม 1-6 บล็อก วงละ 4.0D) ====================
     private boolean castFangRippleWave(ServerLevel serverLevel, Player player, ItemStack stack, double multiplier) {
-        SkillAnimManager.play(player, SkillAnim.SLAM_IMPACT);
+        SkillAnimManager.play(player, SkillAnim.EARTH_STOMP_SUMMON);
         double cx = player.getX();
         double cy = player.getY();
         double cz = player.getZ();

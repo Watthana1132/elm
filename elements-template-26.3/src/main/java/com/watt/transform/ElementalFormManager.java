@@ -193,7 +193,7 @@ public class ElementalFormManager {
 
     // เอฟเฟกต์ระเบิดพลังตอนแปลงร่าง (ตามแต่ละธาตุ)
     private static void spawnTransformBurst(ServerLevel level, ServerPlayer player, ElementalForm form) {
-        SkillAnimManager.play(player, SkillAnim.SUMMON_RAISE);
+        SkillAnimManager.play(player, SkillAnim.TRANSFORM_ASCEND);
         double x = player.getX();
         double y = player.getY() + 1.0;
         double z = player.getZ();
@@ -248,6 +248,7 @@ public class ElementalFormManager {
         }
 
         if (playSound) {
+            SkillAnimManager.play(player, SkillAnim.DETRANSFORM_RELEASE);
             level.playSound(null, x, y, z, SoundEvents.BEACON_DEACTIVATE, SoundSource.PLAYERS, 1.0f, 1.15f);
             level.playSound(null, x, y, z, SoundEvents.FIRE_EXTINGUISH, SoundSource.PLAYERS, 0.7f, 1.2f);
         }
