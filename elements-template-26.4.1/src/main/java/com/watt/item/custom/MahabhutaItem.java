@@ -427,7 +427,7 @@ public class MahabhutaItem extends Item {
                 level.playSound(null, player.getX(), player.getY(), player.getZ(),
                     SoundEvents.PLAYER_HURT_FREEZE, SoundSource.PLAYERS, 0.75f, 1.35f);
                 level.playSound(null, player.getX(), player.getY(), player.getZ(),
-                    SoundEvents.GLASS_BREAK, SoundSource.PLAYERS, 0.45f, 1.6f);
+                    SoundEvents.PLAYER_HURT_FREEZE, SoundSource.PLAYERS, 0.45f, 1.6f);
             }
         }
         if (lightningCharged) {
@@ -546,7 +546,7 @@ public class MahabhutaItem extends Item {
         serverLevel.sendParticles(ParticleTypes.SNOWFLAKE, tx, ty, tz, 30, 0.55, 0.55, 0.55, 0.14);
         serverLevel.sendParticles(ParticleTypes.GLOW, tx, ty + 0.1, tz, 18, 0.45, 0.45, 0.45, 0.08);
         serverLevel.sendParticles(ParticleTypes.END_ROD, tx, ty + 0.1, tz, 10, 0.3, 0.4, 0.3, 0.1);
-        serverLevel.playSound(null, tx, ty, tz, SoundEvents.GLASS_BREAK, SoundSource.PLAYERS, 1.05f, 1.35f);
+        serverLevel.playSound(null, tx, ty, tz, SoundEvents.PLAYER_HURT_FREEZE, SoundSource.PLAYERS, 1.05f, 1.35f);
         serverLevel.playSound(null, tx, ty, tz, SoundEvents.PLAYER_HURT_FREEZE, SoundSource.PLAYERS, 0.9f, 1.2f);
     }
 
@@ -1235,7 +1235,7 @@ public class MahabhutaItem extends Item {
 
         switch (resonance) {
             case TIDAL -> {
-                level.playSound(null, pos.x, pos.y, pos.z, SoundEvents.GLASS_BREAK, SoundSource.PLAYERS, 1.0f, 1.3f);
+                level.playSound(null, pos.x, pos.y, pos.z, SoundEvents.PLAYER_HURT_FREEZE, SoundSource.PLAYERS, 1.0f, 1.3f);
                 level.sendParticles(ParticleTypes.SPLASH, pos.x, pos.y + 0.3, pos.z, 35, 0.9, 0.5, 0.9, 0.15);
                 level.sendParticles(ParticleTypes.SNOWFLAKE, pos.x, pos.y + 0.35, pos.z, 26, 0.8, 0.45, 0.8, 0.1);
                 level.sendParticles(ParticleTypes.GLOW, pos.x, pos.y + 0.4, pos.z, 16, 0.7, 0.4, 0.7, 0.08);
@@ -3088,7 +3088,7 @@ public class MahabhutaItem extends Item {
         if (sp.level() instanceof ServerLevel level && level.dimension().equals(removed.dimension)) {
             level.sendParticles(ParticleTypes.POOF, removed.targetX, removed.targetY + 0.8, removed.targetZ, 12, 0.3, 0.4, 0.3, 0.05);
             level.playSound(null, sp.getX(), sp.getY(), sp.getZ(),
-                SoundEvents.AMETHYST_BLOCK_BREAK, SoundSource.PLAYERS, 0.85f, 0.85f);
+                SoundEvents.AMETHYST_BLOCK_CHIME, SoundSource.PLAYERS, 0.85f, 0.85f);
         }
 
         // ถ้าอยากให้ยกเลิกแล้วติดคูลดาวน์นิดหน่อย (เช่น 1 วิ) ให้เปิดบรรทัดล่างนี้

@@ -180,7 +180,7 @@ public class TerraCoreItem extends Item {
             level.playSound(null, player.getX(), player.getY(), player.getZ(),
                 SoundEvents.AMETHYST_BLOCK_CHIME, SoundSource.PLAYERS, 0.85f, 1.25f);
             level.playSound(null, player.getX(), player.getY(), player.getZ(),
-                SoundEvents.STONE_PLACE, SoundSource.PLAYERS, 0.6f, 1.2f);
+                SoundEvents.ANVIL_LAND, SoundSource.PLAYERS, 0.6f, 1.2f);
         } else {
             level.playSound(null, player.getX(), player.getY(), player.getZ(),
                 SoundEvents.CREAKING_ATTACK, SoundSource.PLAYERS, 0.6f, 1.25f);
@@ -319,7 +319,7 @@ public class TerraCoreItem extends Item {
                                     3, 0.2, 0.2, 0.2, 0.03);
                                 if (!playedSound) {
                                     targetLevel.playSound(null, pos.getX() + 0.5, pos.getY() + 0.5, pos.getZ() + 0.5,
-                                        SoundEvents.STONE_BREAK, SoundSource.BLOCKS, 0.9f, 0.9f);
+                                        SoundEvents.MACE_SMASH_AIR, SoundSource.BLOCKS, 0.9f, 0.9f);
                                     playedSound = true;
                                 }
                             }
@@ -387,7 +387,7 @@ public class TerraCoreItem extends Item {
         }
 
         level.playSound(null, cx, cy, cz,
-            SoundEvents.GRAVEL_STEP, SoundSource.PLAYERS, 0.85f, (float) (0.75 + radius * 0.05));
+            SoundEvents.CREAKING_ATTACK, SoundSource.PLAYERS, 0.85f, (float) (0.75 + radius * 0.05));
 
         if (owner == null || !owner.isAlive()) {
             return;
@@ -1295,7 +1295,7 @@ public class TerraCoreItem extends Item {
         serverLevel.sendParticles(ParticleTypes.TOTEM_OF_UNDYING, player.getX(), player.getY() + 1.1, player.getZ(), 24, 1.2, 0.7, 1.2, 0.25);
 
         serverLevel.playSound(null, player.getX(), player.getY(), player.getZ(),
-            SoundEvents.STONE_PLACE, SoundSource.PLAYERS, 1.35f, 0.8f);
+            SoundEvents.ANVIL_LAND, SoundSource.PLAYERS, 1.35f, 0.8f);
         serverLevel.playSound(null, player.getX(), player.getY(), player.getZ(),
             SoundEvents.ANVIL_LAND, SoundSource.PLAYERS, 0.85f, 0.75f);
         serverLevel.playSound(null, player.getX(), player.getY(), player.getZ(),

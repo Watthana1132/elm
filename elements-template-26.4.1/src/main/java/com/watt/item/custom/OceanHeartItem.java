@@ -185,7 +185,7 @@ public class OceanHeartItem extends Item {
             level.playSound(null, player.getX(), player.getY(), player.getZ(),
                 SoundEvents.PLAYER_HURT_FREEZE, SoundSource.PLAYERS, 0.75f, 1.35f);
             level.playSound(null, player.getX(), player.getY(), player.getZ(),
-                SoundEvents.GLASS_BREAK, SoundSource.PLAYERS, 0.45f, 1.6f);
+                SoundEvents.PLAYER_HURT_FREEZE, SoundSource.PLAYERS, 0.45f, 1.6f);
         } else {
             level.playSound(null, player.getX(), player.getY(), player.getZ(),
                 SoundEvents.PLAYER_SPLASH, SoundSource.PLAYERS, 0.7f, 1.3f);
@@ -226,7 +226,7 @@ public class OceanHeartItem extends Item {
             }
         }
         serverLevel.playSound(null, target.getX(), target.getY(), target.getZ(),
-            SoundEvents.GLASS_BREAK, SoundSource.PLAYERS, 1.1f, 1.35f);
+            SoundEvents.PLAYER_HURT_FREEZE, SoundSource.PLAYERS, 1.1f, 1.35f);
         serverLevel.playSound(null, target.getX(), target.getY(), target.getZ(),
             SoundEvents.PLAYER_HURT_FREEZE, SoundSource.PLAYERS, 0.9f, 1.2f);
     }
@@ -405,7 +405,7 @@ public class OceanHeartItem extends Item {
                                     5, 0.25, 0.25, 0.25, 0.06);
                                 if (!playedSound) {
                                     targetLevel.playSound(null, pos.getX() + 0.5, pos.getY() + 0.5, pos.getZ() + 0.5,
-                                        SoundEvents.GLASS_BREAK, SoundSource.BLOCKS, 0.9f, 1.3f);
+                                        SoundEvents.PLAYER_HURT_FREEZE, SoundSource.BLOCKS, 0.9f, 1.3f);
                                     playedSound = true;
                                 }
                             }
@@ -647,7 +647,7 @@ public class OceanHeartItem extends Item {
                     level.playSound(null, proj.getX(), proj.getY(), proj.getZ(),
                         SoundEvents.BUBBLE_COLUMN_UPWARDS_INSIDE, SoundSource.PLAYERS, 1.0f, 1.4f);
                     level.playSound(null, proj.getX(), proj.getY(), proj.getZ(),
-                        SoundEvents.GLASS_BREAK, SoundSource.PLAYERS, 0.65f, 1.6f);
+                        SoundEvents.PLAYER_HURT_FREEZE, SoundSource.PLAYERS, 0.65f, 1.6f);
                     level.sendParticles(ParticleTypes.GUST, proj.getX(), proj.getY(), proj.getZ(), 2, 0.15, 0.15, 0.15, 0.02);
                     level.sendParticles(ParticleTypes.SPLASH, proj.getX(), proj.getY(), proj.getZ(), 22, 0.35, 0.35, 0.35, 0.16);
                     level.sendParticles(ParticleTypes.GLOW, proj.getX(), proj.getY(), proj.getZ(), 14, 0.3, 0.3, 0.3, 0.08);
@@ -1301,7 +1301,7 @@ public class OceanHeartItem extends Item {
         serverLevel.playSound(null, player.getX(), player.getY(), player.getZ(),
             SoundEvents.CONDUIT_ATTACK_TARGET, SoundSource.PLAYERS, 1.3f, 0.95f);
         serverLevel.playSound(null, player.getX(), player.getY(), player.getZ(),
-            SoundEvents.GLASS_BREAK, SoundSource.PLAYERS, 1.1f, 1.2f);
+            SoundEvents.PLAYER_HURT_FREEZE, SoundSource.PLAYERS, 1.1f, 1.2f);
 
         serverLevel.sendParticles(ParticleTypes.GUST_EMITTER_LARGE, player.getX(), player.getY() + 0.8, player.getZ(), 2, 0.6, 0.3, 0.6, 0.0);
         serverLevel.sendParticles(ParticleTypes.NAUTILUS, player.getX(), player.getY() + 1.4, player.getZ(), 45, 2.2, 1.2, 2.2, 0.4);
@@ -1514,7 +1514,7 @@ public class OceanHeartItem extends Item {
         }
 
         serverLevel.playSound(null, target.getX(), target.getY(), target.getZ(),
-            SoundEvents.GLASS_PLACE, SoundSource.PLAYERS, 1.3f, 1.2f);
+            SoundEvents.AMETHYST_BLOCK_CHIME, SoundSource.PLAYERS, 1.3f, 1.2f);
         serverLevel.playSound(null, target.getX(), target.getY(), target.getZ(),
             SoundEvents.PLAYER_HURT_FREEZE, SoundSource.PLAYERS, 1.0f, 1.1f);
         serverLevel.sendParticles(ParticleTypes.SNOWFLAKE, target.getX(), target.getY() + 1.1, target.getZ(), 65, 1.35, 1.2, 1.35, 0.12);
