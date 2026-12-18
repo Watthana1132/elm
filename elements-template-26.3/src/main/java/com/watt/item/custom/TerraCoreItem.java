@@ -1,6 +1,8 @@
 package com.watt.item.custom;
 
 
+
+import com.watt.vfx.ElementalVfx;
 import com.watt.anim.SkillAnim;
 import com.watt.anim.SkillAnimManager;
 import com.watt.transform.ElementalForm;
@@ -748,6 +750,9 @@ public class TerraCoreItem extends Item {
 
         int usedTicks = getUseDuration(stack, entity) - remainingUseDuration;
         Map<UUID, Long> lockMap = level.isClientSide() ? HOLD_LOCK_CLIENT : HOLD_LOCK_SERVER;
+        if (level instanceof ServerLevel chantSl && usedTicks >= 4 && usedTicks % 2 == 0) {
+            ElementalVfx.playChantCircle(chantSl, player, ElementalVfx.Theme.EARTH, usedTicks);
+        }
 
         if (player.isShiftKeyDown()) {
             // อัปเดตหลอดชาร์จท่าไม้ตาย (0 - 80 ticks)
@@ -897,6 +902,7 @@ public class TerraCoreItem extends Item {
     // ==================== สกิลใหม่: ก้มหน้าลงพื้น + คลิกขวา -> ระเบิดพสุธาดีดตัว + คลื่นวงแหวนเขี้ยว 1-2 บล็อก (ต่อคอมโบธรณีพิโรธ) ====================
     private boolean castEarthLaunch(ServerLevel serverLevel, Player player, ItemStack stack, Vec3 hitPos, Vec3 lookVec, double multiplier) {
         SkillAnimManager.play(player, SkillAnim.LEAP_LAUNCH);
+        ElementalVfx.playLaunchRing(serverLevel, player, ElementalVfx.Theme.EARTH);
         Vec3 opposite = lookVec.scale(-1.0);
         // ความสูงและแรงส่งต่ำกว่าธาตุไฟเล็กน้อย (1.45 เทียบกับ 2.00) เพื่อให้กะจังหวะคอมโบดิ่งธรณีพิโรธได้พอดี
         double horizontalBoost = 1.45 * multiplier;
@@ -975,6 +981,7 @@ public class TerraCoreItem extends Item {
     // ==================== สกิล: ธรณีพิโรธ (Earthquake Drop — กลางอากาศ + คลิกขวา ดิ่งกระแทกพื้น + เขี้ยว 2 ชั้น) ====================
     private boolean startEarthquakeDrop(ServerLevel serverLevel, Player player, ItemStack stack, double multiplier) {
         SkillAnimManager.play(player, SkillAnim.DIVE_HOLD);
+        ElementalVfx.playDiveStart(serverLevel, player, ElementalVfx.Theme.EARTH);
         Vec3 look = player.getLookAngle().normalize();
         double diveY = Math.min(look.y, -0.65);
         Vec3 diveDir = new Vec3(look.x, diveY, look.z).normalize();
@@ -997,6 +1004,7 @@ public class TerraCoreItem extends Item {
 
     private void triggerEarthquakeDropImpact(ServerLevel serverLevel, Player player, double startY, double multiplier) {
         SkillAnimManager.play(player, SkillAnim.SLAM_IMPACT);
+        ElementalVfx.playSlamMandala(serverLevel, player.position(), ElementalVfx.Theme.EARTH, 5.0);
         double dropHeight = Math.max(0.0, startY - player.getY());
         double heightRatio = Math.clamp(dropHeight / 12.0, 0.0, 1.0);
         float damage = (float) ((6.0 + heightRatio * 4.0) * multiplier); // 6.0D - 10.0D
@@ -1082,6 +1090,7 @@ public class TerraCoreItem extends Item {
 
         int effectTicks = (int) Math.round(60 * multiplier);
         SkillAnimManager.play(player, SkillAnim.EARTH_STOMP_SUMMON);
+        ElementalVfx.playEarthRunicCircle(serverLevel, player.position(), 3.8);
 
         serverLevel.playSound(null, player.getX(), player.getY(), player.getZ(),
             SoundEvents.CREAKING_ATTACK, SoundSource.PLAYERS, 1.0f, 1.0f);
@@ -1131,6 +1140,7 @@ public class TerraCoreItem extends Item {
 
         int glowDuration = (int) Math.round(140 * multiplier);
         SkillAnimManager.play(player, SkillAnim.EARTH_STOMP_SUMMON);
+        ElementalVfx.playEarthRunicCircle(serverLevel, player.position(), 4.5);
 
         serverLevel.playSound(null, player.getX(), player.getY(), player.getZ(),
             SoundEvents.RESPAWN_ANCHOR_DEPLETE, SoundSource.PLAYERS, 1.2f, 1.0f);
@@ -1169,6 +1179,7 @@ public class TerraCoreItem extends Item {
     // ==================== สกิลใหม่: วิ่ง + คลิกขวา (สูง < 3 บล็อก) -> พสุธาพุ่งชน (Tectonic Ram) ====================
     private boolean castTectonicRam(ServerLevel serverLevel, Player player, ItemStack stack, double multiplier) {
         SkillAnimManager.play(player, SkillAnim.DASH_THRUST);
+        ElementalVfx.playDashAfterimage(serverLevel, player, ElementalVfx.Theme.EARTH);
         Vec3 look = player.getLookAngle();
         Vec3 horizLook = new Vec3(look.x, 0.0, look.z);
         horizLook = horizLook.lengthSqr() > 1.0E-4 ? horizLook.normalize() : new Vec3(0, 0, 1);
@@ -1229,6 +1240,7 @@ public class TerraCoreItem extends Item {
     // ==================== สกิลใหม่: ย่อ + ก้มหน้า (>= 45°) + คลิกขวา -> ปราการศิลา (Stone Bastion) ====================
     private boolean castStoneBastion(ServerLevel serverLevel, Player player, ItemStack stack, double multiplier) {
         SkillAnimManager.play(player, SkillAnim.SLAM_IMPACT);
+        ElementalVfx.playSlamMandala(serverLevel, player.position(), ElementalVfx.Theme.EARTH, 3.2);
         BlockPos center = player.blockPosition();
         List<BlockPos> placedBlocks = new ArrayList<>();
 
@@ -1327,6 +1339,8 @@ public class TerraCoreItem extends Item {
         double px = player.getX(), py = player.getY(), pz = player.getZ();
         double tx = target.getX(), ty = target.getY(), tz = target.getZ();
         SkillAnimManager.play(player, SkillAnim.TELEPORT_SNAP);
+        ElementalVfx.playTeleportSigil(serverLevel, player.position(), ElementalVfx.Theme.EARTH);
+        ElementalVfx.playTeleportSigil(serverLevel, target.position(), ElementalVfx.Theme.EARTH);
 
         player.teleportTo(tx, ty, tz);
         target.teleportTo(px, py, pz);
@@ -1356,6 +1370,7 @@ public class TerraCoreItem extends Item {
     // ==================== สกิล 5 (ท่าไม้ตาย): ย่อ + ค้าง 0.6-4 วิ (เสกเขี้ยวล็อกเป้า + Shatter Mark + คลื่น 1/4/8 ทิศ + ซ้ำด้วยคลื่นหยดน้ำ) ====================
     private void castUltimateFangs(ServerLevel serverLevel, Player player, ItemStack stack, double multiplier, int usedTicks) {
         SkillAnimManager.play(player, SkillAnim.EARTH_STOMP_SUMMON);
+        ElementalVfx.playEarthRunicCircle(serverLevel, player.position(), 4.2);
         double progress = Math.clamp((usedTicks - 12.0) / 68.0, 0.0, 1.0);
 
         int directions;
@@ -1481,6 +1496,7 @@ public class TerraCoreItem extends Item {
     // ==================== สกิล 6: ย่อ + คลิกขวาปล่อยไว -> คลื่นวงแหวนคมเขี้ยวแบบหยดน้ำ (แผ่เป็นวงกลม 1-6 บล็อก วงละ 4.0D) ====================
     private boolean castFangRippleWave(ServerLevel serverLevel, Player player, ItemStack stack, double multiplier) {
         SkillAnimManager.play(player, SkillAnim.EARTH_STOMP_SUMMON);
+        ElementalVfx.playEarthRunicCircle(serverLevel, player.position(), 3.2);
         double cx = player.getX();
         double cy = player.getY();
         double cz = player.getZ();

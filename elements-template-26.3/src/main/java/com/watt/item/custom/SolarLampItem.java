@@ -1,6 +1,8 @@
 package com.watt.item.custom;
 
 
+
+import com.watt.vfx.ElementalVfx;
 import com.watt.anim.SkillAnim;
 import com.watt.anim.SkillAnimManager;
 import java.util.ArrayList;
@@ -909,6 +911,9 @@ public class SolarLampItem extends Item {
         if (!level.isClientSide()) {
             player.addEffect(new MobEffectInstance(MobEffects.RESISTANCE, 12, 2, true, false, true));
         }
+        if (level instanceof ServerLevel chantSl && usedTicks >= 4 && usedTicks % 2 == 0) {
+            ElementalVfx.playChantCircle(chantSl, player, ElementalVfx.Theme.FIRE, usedTicks);
+        }
 
         if (player.isShiftKeyDown()) {
             // ==================== สกิล 4: ฝนอุกกาบาต (ย่อ + ค้าง 2.5 วิ / 50 ticks) ====================
@@ -1055,6 +1060,7 @@ public class SolarLampItem extends Item {
     // ==================== ระเบิดเพลิงสวนกลับของสกิล 2 (Counter Burst 4-8D + โบนัสปัดกระสุน) ====================
     private void triggerFlameAuraBurst(ServerLevel serverLevel, Player player, double multiplier, int usedTicks) {
         SkillAnimManager.play(player, SkillAnim.CAST_THRUST);
+        ElementalVfx.playSlamMandala(serverLevel, player.position(), ElementalVfx.Theme.FIRE, 4.2);
         float holdRatio = Math.clamp((usedTicks - 8.0F) / 70.0F, 0.0F, 1.0F);
         int deflected = AURA_DEFLECT_COUNT.getOrDefault(player.getUUID(), 0);
         AURA_DEFLECT_COUNT.remove(player.getUUID());
@@ -1237,6 +1243,7 @@ public class SolarLampItem extends Item {
 
         // เสียง + วงแหวนเพลิงขยายออก 2 ชั้น
         SkillAnimManager.play(player, SkillAnim.FIRE_SKY_CALL);
+        ElementalVfx.playSolarSkyPillar(serverLevel, player.position(), 3.6);
         serverLevel.playSound(null, player.getX(), player.getY(), player.getZ(),
             SoundEvents.BLAZE_SHOOT, SoundSource.PLAYERS, 1.4f, 0.85f);
         serverLevel.playSound(null, player.getX(), player.getY(), player.getZ(),
@@ -1299,6 +1306,7 @@ public class SolarLampItem extends Item {
     // ==================== สกิลเสริม: วิ่ง + คลิกขวา (ไม่ย่อ) -> พุ่งทะลวงเพลิง (Flame Dash) ====================
     private boolean castFlameDash(ServerLevel serverLevel, Player player, ItemStack stack, double multiplier) {
         SkillAnimManager.play(player, SkillAnim.DASH_THRUST);
+        ElementalVfx.playDashAfterimage(serverLevel, player, ElementalVfx.Theme.FIRE);
         Vec3 look = player.getLookAngle();
         Vec3 horizLook = new Vec3(look.x, 0.0, look.z);
         horizLook = horizLook.lengthSqr() > 1.0E-4 ? horizLook.normalize() : new Vec3(0, 0, 1);
@@ -1353,6 +1361,7 @@ public class SolarLampItem extends Item {
     // ==================== สกิล 4: ฝนอุกกาบาต (ย่อ + ค้าง 2.5 วิ — ล็อคเป้าศัตรู + สุ่มปูพรม + Slow II/Wither II 3 วิ + โบนัสระเบิดไฟ) ====================
     private void castInfernoRain(ServerLevel serverLevel, Player player, ItemStack stack, double multiplier) {
         SkillAnimManager.play(player, SkillAnim.FIRE_SKY_CALL);
+        ElementalVfx.playSolarSkyPillar(serverLevel, player.position(), 4.0);
         int maxLockTargets = 8;     // ล็อคศัตรูสูงสุดกี่ตัว
         int meteorsPerTarget = 2;   // ลงใส่ศัตรูที่ล็อคตัวละกี่ลูก
         int randomMeteorCount = 20; // ลูกไฟสุ่มปูพรมกี่ลูก
@@ -1523,6 +1532,7 @@ public class SolarLampItem extends Item {
     // ==================== สกิล 5: อุกกาบาตอัคนี (กลางอากาศ + คลิกขวา — พุ่งหมุนดิ่ง 45 ticks กระแทกพื้นระเบิด 6-10D) ====================
     private boolean startMeteorSlam(ServerLevel serverLevel, Player player, ItemStack stack, double multiplier) {
         SkillAnimManager.play(player, SkillAnim.DIVE_HOLD);
+        ElementalVfx.playDiveStart(serverLevel, player, ElementalVfx.Theme.FIRE);
         Vec3 look = player.getLookAngle().normalize();
         double diveY = Math.min(look.y, -0.55);
         Vec3 diveDir = new Vec3(look.x, diveY, look.z).normalize();
@@ -1550,6 +1560,7 @@ public class SolarLampItem extends Item {
     // ระเบิดวงไฟ 5 บล็อกทันทีเมื่อผู้เล่นดิ่งอุกกาบาตแตะพื้น (ดาเมจ 6-10D ตามความสูงที่ตก — ใช้ explosion เพื่อให้เข้า Warden & ม็อบกันไฟได้เต็ม)
     private void triggerMeteorSlamImpact(ServerLevel serverLevel, Player player, double startY, double multiplier) {
         SkillAnimManager.play(player, SkillAnim.SLAM_IMPACT);
+        ElementalVfx.playSlamMandala(serverLevel, player.position(), ElementalVfx.Theme.FIRE, 4.8);
         double dropHeight = Math.max(0.0, startY - player.getY());
         double heightRatio = Math.clamp(dropHeight / 12.0, 0.0, 1.0);
         float damage = (float) ((6.0 + heightRatio * 4.0) * multiplier); // 6.0D - 10.0D
@@ -1638,6 +1649,7 @@ public class SolarLampItem extends Item {
     // ==================== สกิล 1 (อัปเกรด): ยิงลูกไฟสุริยะระเบิด 2.5 บล็อก / ยิงพื้นดีดตัว ====================
     private void castFireballShot(ServerLevel serverLevel, Player player, ItemStack stack, Vec3 lookVec, double multiplier) {
         SkillAnimManager.play(player, SkillAnim.CAST_THRUST);
+        ElementalVfx.playForwardArc(serverLevel, player, ElementalVfx.Theme.FIRE);
         double sx = player.getX() + lookVec.x * 0.7;
         double sy = player.getEyeY() - 0.1 + lookVec.y * 0.7;
         double sz = player.getZ() + lookVec.z * 0.7;
@@ -1697,6 +1709,7 @@ public class SolarLampItem extends Item {
 
     private void castFireballJump(ServerLevel serverLevel, Player player, ItemStack stack, Vec3 hitPos, Vec3 lookVec, double multiplier) {
         SkillAnimManager.play(player, SkillAnim.LEAP_LAUNCH);
+        ElementalVfx.playLaunchRing(serverLevel, player, ElementalVfx.Theme.FIRE);
         Vec3 opposite = lookVec.scale(-1.0);
         double horizontalBoost = 2.00 * multiplier;
         double verticalBoost = 2.00 * multiplier;

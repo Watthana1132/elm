@@ -1,6 +1,8 @@
 package com.watt.item.custom;
 
 
+
+import com.watt.vfx.ElementalVfx;
 import com.watt.anim.SkillAnim;
 import com.watt.anim.SkillAnimManager;
 import com.watt.transform.ElementalForm;
@@ -1055,6 +1057,9 @@ public class OceanHeartItem extends Item {
         if (!level.isClientSide()) {
             player.addEffect(new MobEffectInstance(MobEffects.RESISTANCE, 12, 2, true, false, true));
         }
+        if (level instanceof ServerLevel chantSl && usedTicks >= 4 && usedTicks % 2 == 0) {
+            ElementalVfx.playChantCircle(chantSl, player, ElementalVfx.Theme.WATER, usedTicks);
+        }
 
         if (player.isShiftKeyDown()) {
             // สกิล 1: ย่อ + คลิกขวาค้าง 3 วิ (60 ticks) -> พายุน้ำวน (Maelstrom)
@@ -1191,6 +1196,7 @@ public class OceanHeartItem extends Item {
     // ==================== สกิลใหม่: บนพื้น + ก้มหน้าลงพื้น -> น้ำพุแรงดันสูง (Geyser Launch) ====================
     private boolean castGeyserLaunch(ServerLevel serverLevel, Player player, ItemStack stack, Vec3 hitPos, Vec3 lookVec, double multiplier) {
         SkillAnimManager.play(player, SkillAnim.LEAP_LAUNCH);
+        ElementalVfx.playLaunchRing(serverLevel, player, ElementalVfx.Theme.WATER);
         Vec3 opposite = lookVec.scale(-1.0);
         double horizontalBoost = 1.45 * multiplier;
         double verticalBoost = 1.65 * multiplier;
@@ -1260,6 +1266,7 @@ public class OceanHeartItem extends Item {
     // ==================== สกิลใหม่: กลางอากาศ + คลิกขวา -> สึนามิดิ่งสมุทร (Abyssal Dive) ====================
     private boolean startAbyssalDive(ServerLevel serverLevel, Player player, ItemStack stack, double multiplier) {
         SkillAnimManager.play(player, SkillAnim.DIVE_HOLD);
+        ElementalVfx.playDiveStart(serverLevel, player, ElementalVfx.Theme.WATER);
         Vec3 look = player.getLookAngle().normalize();
         double diveY = Math.min(look.y, -0.68);
         Vec3 diveDir = new Vec3(look.x, diveY, look.z).normalize();
@@ -1282,6 +1289,7 @@ public class OceanHeartItem extends Item {
 
     private void triggerAbyssalDiveImpact(ServerLevel serverLevel, Player player, double startY, double multiplier) {
         SkillAnimManager.play(player, SkillAnim.SLAM_IMPACT);
+        ElementalVfx.playSlamMandala(serverLevel, player.position(), ElementalVfx.Theme.WATER, 4.8);
         double dropHeight = Math.max(0.0, startY - player.getY());
         double heightRatio = Math.clamp(dropHeight / 12.0, 0.0, 1.0);
         float damage = (float) ((6.5 + heightRatio * 2.5) * multiplier); // 6.5D - 9.0D
@@ -1355,6 +1363,7 @@ public class OceanHeartItem extends Item {
     // ==================== สกิลใหม่: ย่อ + คลิกขวาปล่อยไว (ไม่เล็งเป้า) -> ม่านวารีสะท้อน (Aqua Barrier) 3 วิ ====================
     private boolean castAquaBarrier(ServerLevel serverLevel, Player player, ItemStack stack, double multiplier) {
         SkillAnimManager.play(player, SkillAnim.WATER_GRACE_SURGE);
+        ElementalVfx.playWaterLotusWave(serverLevel, player.position(), 3.2);
         long now = serverLevel.getServer().getTickCount();
         ACTIVE_AQUA_BARRIERS.put(
             player.getUUID(),
@@ -1401,6 +1410,7 @@ public class OceanHeartItem extends Item {
     // ==================== สกิล 1: พายุน้ำวน (Maelstrom — ดูดศัตรู 8 บล็อก 3 วิ + ตัดอากาศ + ระเบิดปิดฉาก 6.0D) ====================
     private void castMaelstrom(ServerLevel serverLevel, Player player, ItemStack stack, double multiplier) {
         SkillAnimManager.play(player, SkillAnim.WATER_GRACE_SURGE);
+        ElementalVfx.playWaterLotusWave(serverLevel, player.position(), 4.2);
         Vec3 look = player.getLookAngle();
         Vec3 horizLook = new Vec3(look.x, 0.0, look.z);
         horizLook = horizLook.lengthSqr() > 1.0E-4 ? horizLook.normalize() : new Vec3(0, 0, 1);
@@ -1441,6 +1451,7 @@ public class OceanHeartItem extends Item {
 
         // วาดลำแสงน้ำแข็งพุ่งจากผู้เล่นไปหาเป้าหมาย
         SkillAnimManager.play(player, SkillAnim.CAST_THRUST);
+        ElementalVfx.playForwardArc(serverLevel, player, ElementalVfx.Theme.WATER);
         Vec3 beamStart = player.getEyePosition().subtract(0, 0.2, 0);
         Vec3 beamEnd = target.getBoundingBox().getCenter();
         Vec3 beamDiff = beamEnd.subtract(beamStart);
@@ -1547,6 +1558,7 @@ public class OceanHeartItem extends Item {
     // ==================== สกิล 2: ในน้ำ/ฝน + วิ่ง/ว่ายน้ำ + คลิกขวา Riptide Dash ดาเมจ 5.0D (CD 1.25 วิ) ====================
     private boolean castRiptideDash(ServerLevel serverLevel, Player player, ItemStack stack, double multiplier) {
         SkillAnimManager.play(player, SkillAnim.DASH_THRUST);
+        ElementalVfx.playDashAfterimage(serverLevel, player, ElementalVfx.Theme.WATER);
         Vec3 lookDir = player.getLookAngle().normalize();
         double thrust = 1.25 * multiplier;
         float damage = (float) (5.0 * multiplier);
@@ -1593,6 +1605,7 @@ public class OceanHeartItem extends Item {
     // ==================== สกิลชาร์จ: ระเบิดวารี — กดค้าง 2.5 วิ ระเบิดรอบตัว 8 บล็อก (CD 3 วิ) ====================
     private void castTidalBlast(ServerLevel serverLevel, Player player, ItemStack stack, double multiplier) {
         SkillAnimManager.play(player, SkillAnim.WATER_GRACE_SURGE);
+        ElementalVfx.playWaterLotusWave(serverLevel, player.position(), 5.0);
         double radius = 8.0 * multiplier;
         float damage = (float) (8.0 * multiplier);
         int effectTicks = (int) Math.round(60 * multiplier);
@@ -1666,6 +1679,7 @@ public class OceanHeartItem extends Item {
     // ==================== สกิล 4 (อัปเกรด): ย่อ + ก้มหน้า (>= 45°) + คลิกขวา -> ธาราชำระล้าง + ฮีล 2 หัวใจ + ผลักศัตรู ====================
     private void castSacredCleanse(ServerLevel serverLevel, Player player, ItemStack stack) {
         SkillAnimManager.play(player, SkillAnim.WATER_GRACE_SURGE);
+        ElementalVfx.playWaterLotusWave(serverLevel, player.position(), 3.6);
         BlockPos pos = player.blockPosition();
 
         player.clearFire();
@@ -1742,6 +1756,7 @@ public class OceanHeartItem extends Item {
     // ==================== สกิล: หมอกวารีหักเหแสง — ล่องหน + Speed II 3 วิ (CD 3 วิ) ====================
     private boolean castMistVeil(ServerLevel serverLevel, Player player, ItemStack stack) {
         SkillAnimManager.play(player, SkillAnim.TELEPORT_SNAP);
+        ElementalVfx.playTeleportSigil(serverLevel, player.position(), ElementalVfx.Theme.WATER);
         player.addEffect(new MobEffectInstance(MobEffects.INVISIBILITY, 60, 0, true, false, true));
         player.addEffect(new MobEffectInstance(MobEffects.SPEED, 60, 1, true, false, true));
 

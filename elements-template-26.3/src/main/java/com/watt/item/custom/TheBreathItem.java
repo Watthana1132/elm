@@ -1,6 +1,8 @@
 package com.watt.item.custom;
 
 
+
+import com.watt.vfx.ElementalVfx;
 import com.watt.anim.SkillAnim;
 import com.watt.anim.SkillAnimManager;
 import com.watt.transform.ElementalForm;
@@ -829,6 +831,9 @@ public class TheBreathItem extends Item {
         if (!level.isClientSide()) {
             player.addEffect(new MobEffectInstance(MobEffects.RESISTANCE, 12, 2, true, false, true));
         }
+        if (level instanceof ServerLevel chantSl && usedTicks >= 4 && usedTicks % 2 == 0) {
+            ElementalVfx.playChantCircle(chantSl, player, ElementalVfx.Theme.WIND, usedTicks);
+        }
 
         if (player.isShiftKeyDown()) {
             // ==================== ชาร์จ 2 ขั้น: 30 ticks (คมมีดวายุ) -> 50 ticks (พายุหมุนพระพาย) ====================
@@ -956,6 +961,7 @@ public class TheBreathItem extends Item {
     // ==================== สกิลวายุพุ่งทะลวง (วิ่ง + คลิกขวา ไม่ย่อ, สูง < 3 บล็อก — พุ่งไว หลบหลีกเก่ง + CD สั้น 1.1 วิ) ====================
     private boolean castWindDash(ServerLevel serverLevel, Player player, ItemStack stack, double multiplier) {
         SkillAnimManager.play(player, SkillAnim.DASH_THRUST);
+        ElementalVfx.playDashAfterimage(serverLevel, player, ElementalVfx.Theme.WIND);
         Vec3 look = player.getLookAngle();
         Vec3 horizLook = new Vec3(look.x, 0.0, look.z);
         horizLook = horizLook.lengthSqr() > 1.0E-4 ? horizLook.normalize() : new Vec3(0, 0, 1);
@@ -1023,6 +1029,7 @@ public class TheBreathItem extends Item {
     // ==================== สกิลใหม่: ย่อ + คลิกขวาปล่อยไว -> สุญญากาศรวบเวหา (ดูดรวม + ยกลอยค้าง Setup Air Crit!) ====================
     private boolean castVacuumLift(ServerLevel serverLevel, Player player, ItemStack stack, double multiplier) {
         SkillAnimManager.play(player, SkillAnim.WIND_WHIRL_SPIN);
+        ElementalVfx.playWindVortexCrown(serverLevel, player.position(), 3.6);
         Vec3 eyePos = player.getEyePosition();
         Vec3 look = player.getLookAngle().normalize();
         Vec3 horizLook = new Vec3(look.x, 0.0, look.z);
@@ -1087,6 +1094,7 @@ public class TheBreathItem extends Item {
     // ==================== สกิลใหม่: บนพื้น + ก้มหน้าลงพื้น -> วายุทะยานฟ้า (ดีดตัวขึ้นสูง + เป่าศัตรูลอยตาม) ====================
     private boolean castUpdraftLaunch(ServerLevel serverLevel, Player player, ItemStack stack, Vec3 hitPos, Vec3 lookVec, double multiplier) {
         SkillAnimManager.play(player, SkillAnim.LEAP_LAUNCH);
+        ElementalVfx.playLaunchRing(serverLevel, player, ElementalVfx.Theme.WIND);
         Vec3 opposite = lookVec.scale(-1.0);
         double horizontalBoost = 1.5 * multiplier;
         double verticalBoost = 1.85 * multiplier;
@@ -1134,6 +1142,7 @@ public class TheBreathItem extends Item {
     // ==================== สกิลใหม่: กลางอากาศ + ก้มหน้า (>= 30°) หรือวิ่งสูง >= 3 บล็อก -> ดิ่งทุ่มกระแทกระเบิดคมมีดวายุ 8 ทิศ 360° (Air Crit +50%) ====================
     private boolean startAerialGaleDrop(ServerLevel serverLevel, Player player, ItemStack stack, double multiplier) {
         SkillAnimManager.play(player, SkillAnim.DIVE_HOLD);
+        ElementalVfx.playDiveStart(serverLevel, player, ElementalVfx.Theme.WIND);
         Vec3 look = player.getLookAngle().normalize();
         double diveY = Math.min(look.y, -0.7);
         Vec3 diveDir = new Vec3(look.x, diveY, look.z).normalize();
@@ -1158,6 +1167,7 @@ public class TheBreathItem extends Item {
 
     private void triggerAerialGaleDropImpact(ServerLevel serverLevel, Player player, double startY, double multiplier) {
         SkillAnimManager.play(player, SkillAnim.SLAM_IMPACT);
+        ElementalVfx.playSlamMandala(serverLevel, player.position(), ElementalVfx.Theme.WIND, 4.8);
         double dropHeight = Math.max(0.0, startY - player.getY());
         double heightRatio = Math.clamp(dropHeight / 12.0, 0.0, 1.0);
         double radius = 7.0 * multiplier;
@@ -1222,6 +1232,7 @@ public class TheBreathItem extends Item {
     // ==================== ระเบิดลมสวนกลับของสกิล 3 (Counter Burst 3.5-7D + โบนัสปัดกระสุน) ====================
     private void triggerWindDeflectBurst(ServerLevel serverLevel, Player player, double multiplier, int usedTicks) {
         SkillAnimManager.play(player, SkillAnim.CAST_THRUST);
+        ElementalVfx.playWindVortexCrown(serverLevel, player.position(), 3.4);
         float holdRatio = Math.clamp((usedTicks - 8.0F) / 52.0F, 0.0F, 1.0F);
         int deflected = DEFLECT_COUNT.getOrDefault(player.getUUID(), 0);
         DEFLECT_COUNT.remove(player.getUUID());
@@ -1279,6 +1290,7 @@ public class TheBreathItem extends Item {
     // ==================== สกิลอัลติ: พายุหมุนพระพาย (ย่อ + ค้าง 2.5 วิ) ====================
     private void castTempestTornado(ServerLevel serverLevel, Player player, ItemStack stack, double multiplier) {
         SkillAnimManager.play(player, SkillAnim.WIND_WHIRL_SPIN);
+        ElementalVfx.playWindVortexCrown(serverLevel, player.position(), 4.2);
         Vec3 look = player.getLookAngle();
         Vec3 horizLook = new Vec3(look.x, 0.0, look.z);
         horizLook = horizLook.lengthSqr() > 1.0E-4 ? horizLook.normalize() : new Vec3(0, 0, 1);
@@ -1303,6 +1315,7 @@ public class TheBreathItem extends Item {
     // ==================== สกิล 1 (อัปเกรด): กระสุนวายุทะลวง (Cyclone Bolt — ระเบิดงัดลอย 3 บล็อก, CD 1 วิ) ====================
     private boolean castWindCharge(ServerLevel serverLevel, Player player, ItemStack stack, double multiplier) {
         SkillAnimManager.play(player, SkillAnim.CAST_THRUST);
+        ElementalVfx.playForwardArc(serverLevel, player, ElementalVfx.Theme.WIND);
         Vec3 startPos = new Vec3(player.getX(), player.getEyeY() - 0.1, player.getZ());
         WindCharge windCharge = new WindCharge(player, serverLevel, startPos.x, startPos.y, startPos.z);
         windCharge.shootFromRotation(player, player.getXRot(), player.getYRot(), 0.0f, 1.65f, 0.25f);
@@ -1324,6 +1337,7 @@ public class TheBreathItem extends Item {
     // ==================== สกิลใหม่: ย่อ + คลิกขวาปล่อยไว (กลางอากาศ) -> ก้าววายุ (Sky Step Double Jump + 360° ใต้เท้า) ====================
     private boolean castSkyStep(ServerLevel serverLevel, Player player, ItemStack stack, double multiplier) {
         SkillAnimManager.play(player, SkillAnim.LEAP_LAUNCH);
+        ElementalVfx.playLaunchRing(serverLevel, player, ElementalVfx.Theme.WIND);
         Vec3 look = player.getLookAngle();
         Vec3 horizLook = new Vec3(look.x, 0.0, look.z);
         horizLook = horizLook.lengthSqr() > 1.0E-4 ? horizLook.normalize() : Vec3.ZERO;
@@ -1401,6 +1415,7 @@ public class TheBreathItem extends Item {
         serverLevel.playSound(null, player.getX(), player.getY(), player.getZ(),
             SoundEvents.BREEZE_WIND_CHARGE_BURST.value(), SoundSource.PLAYERS, 1.2f, 1.0f);
         SkillAnimManager.play(player, SkillAnim.WIND_WHIRL_SPIN);
+        ElementalVfx.playWindVortexCrown(serverLevel, player.position(), 3.5);
         serverLevel.sendParticles(ParticleTypes.GUST_EMITTER_SMALL, player.getX(), player.getY() + 1.0, player.getZ(), 6, 1.5, 0.5, 1.5, 0.1);
 
         int witherTicks = (int) Math.round(40 * multiplier);
@@ -1480,6 +1495,7 @@ public class TheBreathItem extends Item {
     // ==================== สกิล 4 (อัปเกรด): ย่อ + คลิกขวาค้าง 1.5 วิ แล้วปล่อย -> คมมีดวายุ 3 แฉก (Triple Gale Slash, Air Crit +50%) ====================
     private void castGaleSlash(ServerLevel serverLevel, Player player, ItemStack stack, double multiplier) {
         SkillAnimManager.play(player, SkillAnim.CAST_THRUST);
+        ElementalVfx.playForwardArc(serverLevel, player, ElementalVfx.Theme.WIND);
         double maxRange = 14.0 * multiplier;
         float baseDamage = (float) (6.0 * multiplier);
 
@@ -1550,6 +1566,7 @@ public class TheBreathItem extends Item {
     // ==================== สกิล 5: กลางอากาศ + คลิกขวา (มองตรง/เงย) Riptide Dash + Gust (Air Crit +50% ถ้าศัตรูลอย!) ====================
     private boolean castAirDash(ServerLevel serverLevel, Player player, ItemStack stack, double multiplier) {
         SkillAnimManager.play(player, SkillAnim.DASH_THRUST);
+        ElementalVfx.playDashAfterimage(serverLevel, player, ElementalVfx.Theme.WIND);
         Vec3 lookDir = player.getLookAngle().normalize();
         double thrust = 1.5 * multiplier;
 
